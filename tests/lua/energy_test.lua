@@ -226,6 +226,18 @@ do
   local fullWallet = Wallet.new({ { itemId = 21000024, itemUid = 18, count = 1 } }, function() return 19 end)
   local fullModel = Energy.new(full, config { exchange = { [21000024] = 60 } }, function() return T0 end)
   check("recharge/full", select(2, fullModel:recharge({ { itemUid = 18, count = 1 } }, fullWallet)) == "ENERGY_ALREADY_FULL")
+
+  local fresh = actor {}
+  local freshModel = Energy.new(fresh, config {}, function() return T0 end)
+  check("ensure/fresh-initialises", freshModel:ensure(T0) == true)
+  check("ensure/fresh-full", freshModel:state(T0).curEnergy == 90)
+  check("ensure/fresh-no-countdown", freshModel:state(T0).nextRecoverStamp == 0)
+  check("ensure/second-call-false", freshModel:ensure(T0) == false)
+
+  local drained = actor { curEnergy = 0, nextRecoverStamp = T0 + 360 }
+  local drainedModel = Energy.new(drained, config {}, function() return T0 end)
+  check("ensure/drained-keeps-state", drainedModel:ensure(T0) == false)
+  check("ensure/drained-still-empty", drainedModel:state(T0).curEnergy == 0)
 end
 
 if failed > 0 then

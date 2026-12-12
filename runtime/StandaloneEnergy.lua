@@ -113,6 +113,22 @@ function Energy:settle(timestamp)
   return true
 end
 
+-- A profile that never stored energy starts full: the original game hands a
+-- new account its whole cap, and a zeroed state would otherwise render as an
+-- empty tank the player never spent. A genuine drain always leaves a recovery
+-- anchor behind, so an all-zero state can only mean "never initialised".
+function Energy:ensure(timestamp)
+  local config, state = self.config, stateOf(self.actor)
+  if state.curEnergy > 0 or state.nextRecoverStamp > 0 or state.recoverDoneStamp > 0 then
+    return false
+  end
+  state.curEnergy = config.max
+  state.energyRecoverLimit = config.max
+  state.nextRecoverStamp = 0
+  state.recoverDoneStamp = timestamp or self.now()
+  return true
+end
+
 function Energy:state(timestamp)
   self:settle(timestamp)
   local state = stateOf(self.actor)

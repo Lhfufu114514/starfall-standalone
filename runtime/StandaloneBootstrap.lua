@@ -208,6 +208,7 @@ local function buildReplies(profile, cards, fashions, ops)
     GetEnergyRecoverInfoReq = function()
       local model, failure = openEnergy()
       if not model then return nil, failure end
+      model:ensure(os.time())
       return {info = model:state(os.time())}
     end,
     -- T22: ExchangeEnergyReq names item uids, so the wallet turns them into
