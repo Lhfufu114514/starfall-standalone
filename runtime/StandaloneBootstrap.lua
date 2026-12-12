@@ -55,6 +55,18 @@ local function validProfile(profile, json)
           or not integer(scene.currentStage, 0) or not integer(scene.currentChapter, 0) then return false end
     end
   end
+  -- Energy state is optional so profiles written before T22 still load, but a
+  -- present state must be well formed or the save is rejected instead of
+  -- feeding the client negative or fractional numbers.
+  if actor.energy ~= nil then
+    local energy = actor.energy
+    if type(energy) ~= "table" then return false end
+    if json and not json.isObject(energy) then return false end
+    for _, field in ipairs({"curEnergy", "energyRecoverLimit", "curBuyTimes", "maxBuyTimes",
+        "nextRecoverStamp", "recoverDoneStamp"}) do
+      if not integer(energy[field], 0) then return false end
+    end
+  end
   return math.type(actor.uin) == "integer" and actor.uin == 10001 and actor.openId == "standalone-local"
     and type(actor.name) == "string" and #actor.name > 0 and math.type(actor.createStamp) == "integer"
     and type(actor.actorHead) == "table" and math.type(actor.level) == "integer" and actor.level > 0
@@ -148,6 +160,16 @@ end
 
 local function buildReplies(profile, cards, fashions, ops)
   local actor = profile.actor
+  -- T22: one energy model per session, capped by the same level table the
+  -- original client reads (BasePlayerLevelUp.max_energy).
+  local function openEnergy(model, owner)
+    if ops == nil then return nil, "READ_ONLY" end
+    model = model or ops.energy
+    if not model or not ops.energyConfig then return nil, "READ_ONLY" end
+    local config, failure = ops.energyConfig(owner or actor)
+    if not config then return nil, failure or "ENERGY_INVALID_CONFIG" end
+    return model.new(owner or actor, config, os.time)
+  end
   local replies = {
     EnterGameReq = function()
       return {actorExist = true, actor = actor, sysStamp = os.time(), svrVersion = clientVersion,
@@ -177,6 +199,39 @@ local function buildReplies(profile, cards, fashions, ops)
           local written, why = wallet:commit(draft, actor.uin)
           if not written then return nil, why end
           return {items = paid}
+        end)
+      if not saved then return nil, failure end
+      adopt(profile, saved.profile)
+      return {}
+    end,
+    -- T22: the answer is the wrapper message, not the bare info record.
+    GetEnergyRecoverInfoReq = function()
+      local model, failure = openEnergy()
+      if not model then return nil, failure end
+      return {info = model:state(os.time())}
+    end,
+    -- T22: ExchangeEnergyReq names item uids, so the wallet turns them into
+    -- item ids and the configured rate turns them into energy in the same
+    -- transaction; a refused wallet leaves the energy untouched.
+    ExchangeEnergyReq = function(request, context)
+      if not (ops and ops.energy and ops.wallet and ops.transact) then return nil, "READ_ONLY" end
+      local entries = {}
+      for uid, count in pairs(request.items or {}) do
+        entries[#entries + 1] = {itemUid = tonumber(uid) or uid, count = count}
+      end
+      if #entries == 0 then return {} end
+      table.sort(entries, function(left, right) return tostring(left.itemUid) < tostring(right.itemUid) end)
+      local saved, failure = ops.transact(ops.key("exchange-energy", context), {items = entries},
+        function(draft, allocate)
+          local wallet, reason = ops.wallet.new(draft.items, allocate)
+          if not wallet then return nil, reason end
+          local model, modelFailure = openEnergy(ops.energy, draft.actor)
+          if not model then return nil, modelFailure end
+          local done, refused = model:recharge(entries, wallet)
+          if not done then return nil, refused end
+          local written, why = wallet:commit(draft, draft.actor.uin)
+          if not written then return nil, why end
+          return {energy = model:state(os.time())}
         end)
       if not saved then return nil, failure end
       adopt(profile, saved.profile)
@@ -246,7 +301,7 @@ local function buildReplies(profile, cards, fashions, ops)
   return replies
 end
 
-function Bootstrap.install(store, trace, menu, Wallet)
+function Bootstrap.install(store, trace, menu, Wallet, Energy)
   local net, pb = require("Net"), require("pb")
   if net.standalone then return end
   local loginWindow = require("LoginWindow")
@@ -271,12 +326,46 @@ function Bootstrap.install(store, trace, menu, Wallet)
     INVALID_ITEM_EXPIRY = "RC_PARAM_ERROR",
     INVALID_ITEM_UIN = "RC_PARAM_ERROR",
     READ_ONLY = "RC_INTERNAL_DATA_ERROR",
+    ENERGY_NOT_ENOUGH = "RC_ITEM_NOT_ENOUGH",
+    ENERGY_ALREADY_FULL = "RC_ITEM_COUNT_MAX",
+    ENERGY_INVALID_COUNT = "RC_PARAM_ERROR",
+    ENERGY_INVALID_CONFIG = "RC_INTERNAL_DATA_ERROR",
+    ENERGY_BUY_UNAVAILABLE = "RC_INTERNAL_DATA_ERROR",
+    ENERGY_BUY_LIMIT = "RC_PARAM_ERROR",
+    ENERGY_CHARGE_FAILED = "RC_INTERNAL_DATA_ERROR",
+    ENERGY_EXCHANGE_UNAVAILABLE = "RC_PARAM_ERROR",
   }
   local walletMessages = {
     ITEM_NOT_ENOUGH = "物品数量不足",
     ITEM_OVERFLOW = "物品数量已达上限",
     UID_EXHAUSTED = "存档计数已达上限",
+    ENERGY_NOT_ENOUGH = "体力不足",
+    ENERGY_ALREADY_FULL = "体力已满",
+    ENERGY_INVALID_COUNT = "体力数值不合法",
+    ENERGY_INVALID_CONFIG = "本地体力配置不可用",
+    ENERGY_BUY_UNAVAILABLE = "本地体力购买暂不可用",
+    ENERGY_BUY_LIMIT = "体力购买次数已达上限",
+    ENERGY_EXCHANGE_UNAVAILABLE = "该物品不能兑换体力",
   }
+
+  -- T22 configuration. The cap is read from the level table the original
+  -- client itself consults; the cadence and the exchange rate are not in any
+  -- table the packed resources expose, so they are explicit constants here and
+  -- every number below is reported as a placeholder in the PR until the source
+  -- table is located.
+  local ENERGY_INTERVAL = 360
+  local ENERGY_EXCHANGE = { [21000024] = 60 }
+
+  local function energyConfig(actor)
+    local cap = 240
+    local ok, row = pcall(function()
+      return TableData ~= nil and TableData.GetConfig(actor.level, "BasePlayerLevelUp", true)
+    end)
+    if ok and type(row) == "table" and type(row.max_energy) == "number" and row.max_energy > 0 then
+      cap = row.max_energy
+    end
+    return { max = cap, interval = ENERGY_INTERVAL, amount = 1, exchange = ENERGY_EXCHANGE }
+  end
 
   local function walletRefusal(failure)
     return codes[walletFailures[failure] or "RC_INTERNAL_DATA_ERROR"] or codes.RC_INTERNAL_DATA_ERROR,
@@ -495,7 +584,8 @@ function Bootstrap.install(store, trace, menu, Wallet)
     if recovered then trace("storage-recovered") end
     revision, sessionId = snapshot.revision, snapshot.session
     replies = buildReplies(snapshot.profile, cards, fashions,
-      {wallet = Wallet, transact = transact, key = operationKey})
+      {wallet = Wallet, transact = transact, key = operationKey,
+        energy = Energy, energyConfig = energyConfig})
     starting = true
     net.reconnectEnable = true
     trace("local-session " .. tostring(snapshot.session) .. (menu and (" slot=" .. menu.slots.active) or ""))
