@@ -44,7 +44,7 @@ def compose(runtime: Path, seed: Path) -> bytes:
     if not isinstance(json.loads(seed_text, parse_int=integer, parse_float=real, parse_constant=constant), dict):
         raise ValueError("local seed must be a JSON object")
     sources = {name: (runtime / (name + ".lua")).read_text(encoding="utf-8") for name in
-               ("StandaloneJson", "PackedStore", "StandaloneBootstrap", "StandaloneSlots",
+               ("StandaloneJson", "PackedStore", "StandaloneWallet", "StandaloneBootstrap", "StandaloneSlots",
                 "StandaloneSaveMenu", "StandaloneSaveView")}
     def module(name: str) -> str:
         return "(function()\n" + sources[name] + "\nend)()"
@@ -69,6 +69,7 @@ local ok, failure = xpcall(function()
     source += "  local json = " + module("StandaloneJson") + "\n"
     source += "  local seed = json.decode(" + literal(seed_text) + ")\n"
     source += "  local Store = " + module("PackedStore") + "\n"
+    source += "  local Wallet = " + module("StandaloneWallet") + "\n"
     source += "  local Bootstrap = " + module("StandaloneBootstrap") + "\n"
     source += "  local Slots = " + module("StandaloneSlots") + "\n"
     source += "  local Menu = " + module("StandaloneSaveMenu") + "\n"
@@ -77,7 +78,7 @@ local ok, failure = xpcall(function()
     return Store.new(root, json, seed, mkdir, Bootstrap.validProfile, Bootstrap.migrateLegacy, id)
   end
   local slots = Slots.new(factory)
-  Bootstrap.install(factory(1), trace, Menu.new(slots, View, trace))
+  Bootstrap.install(factory(1), trace, Menu.new(slots, View, trace), Wallet)
 end, debug.traceback)
 if not ok then
   trace("entry-error " .. tostring(failure))

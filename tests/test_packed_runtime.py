@@ -46,7 +46,8 @@ assert(not ui.get("save-manager"))
 def fixture(tmp_path, bootstrap):
     modules = tmp_path / "modules"
     modules.mkdir()
-    for name in ("StandaloneJson", "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView"):
+    for name in ("StandaloneJson", "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView",
+                 "StandaloneWallet"):
         (modules / f"{name}.lua").write_bytes((ROOT / f"runtime/{name}.lua").read_bytes())
     (modules / "PackedStore.lua").write_text('''
 return {new=function(root, json, seed, mkdir, validate)

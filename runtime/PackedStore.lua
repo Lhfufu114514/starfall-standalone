@@ -59,6 +59,16 @@ local function highestUid(profile)
       end
     end
   end
+  -- Item stacks share the same uid space as cards, so a seeded wallet must lift
+  -- the allocator above its highest stack or the first grant collides.
+  if type(profile.items) == "table" then
+    for _, item in ipairs(profile.items) do
+      if type(item) == "table" then
+        local uid = item.itemUid or item.uid
+        if isCounter(uid) then highest = math.max(highest, uid) end
+      end
+    end
+  end
   return highest
 end
 

@@ -16,6 +16,18 @@ local function validCard(card, seen)
   return true
 end
 
+-- The wallet reads these rows on every item operation, so a malformed stack has
+-- to stop the login instead of surfacing as a silent overflow later.
+local function validItem(item, seen)
+  if type(item) ~= "table" or not integer(item.itemUid, 1) or seen[item.itemUid]
+      or not integer(item.itemId, 1) or item.itemId > 2147483647
+      or not integer(item.count, 1) or not integer(item.expireStamp, 0)
+      or item.expireStamp > 4294967295 then return false end
+  if item.uin ~= nil and not integer(item.uin, 1) then return false end
+  seen[item.itemUid] = true
+  return true
+end
+
 local function validProfile(profile, json)
   if math.type(profile.schema) ~= "integer" or profile.schema ~= 1
       or type(profile.actor) ~= "table" or type(profile.settings) ~= "string" then
@@ -33,6 +45,10 @@ local function validProfile(profile, json)
     local seen = {}
     for _, card in ipairs(profile.cards) do
       if not validCard(card, seen) then return false end
+    end
+    local seenItems = {}
+    for _, item in ipairs(profile.items) do
+      if not validItem(item, seenItems) then return false end
     end
     for _, scene in ipairs(profile.scenes) do
       if not json.isObject(scene) or not integer(scene.sceneType, 1)
@@ -105,7 +121,32 @@ local function makeCards(profile)
   return cards, fashions
 end
 
-local function buildReplies(profile, cards, fashions)
+-- Sorted, named cost rows: the same request must encode to the same string so
+-- a resent consume hits its stored receipt instead of paying twice.
+local function costParams(list)
+  local rows = {}
+  for _, cost in ipairs(list or {}) do
+    if type(cost) == "table" then
+      rows[#rows + 1] = {itemId = cost.itemId or cost[2] or 0, count = cost.count or cost[3] or 0}
+    end
+  end
+  table.sort(rows, function(left, right)
+    if left.itemId ~= right.itemId then return left.itemId < right.itemId end
+    return left.count < right.count
+  end)
+  return rows
+end
+
+-- Keeps the table identity captured by the reply closures while adopting the
+-- committed draft, so every later read sees the transaction result.
+local function adopt(target, source)
+  for key in pairs(target) do
+    if source[key] == nil then target[key] = nil end
+  end
+  for key, value in pairs(source) do target[key] = value end
+end
+
+local function buildReplies(profile, cards, fashions, ops)
   local actor = profile.actor
   local replies = {
     EnterGameReq = function()
@@ -114,6 +155,33 @@ local function buildReplies(profile, cards, fashions)
     end,
     GetActorInfoReq = function() return {actor = actor} end,
     GetItemsReq = function() return {items = profile.items, syncKey = 1} end,
+    -- Answers the client-side affordability check without touching the wallet.
+    CheckItemEnoughReq = function(request)
+      if not (ops and ops.wallet) then return nil, "READ_ONLY" end
+      local wallet, failure = ops.wallet.new(profile.items, nil)
+      if not wallet then return nil, failure end
+      return {enough = wallet:enough(request.items or {})}
+    end,
+    -- The only consumer of the wallet so far, and the reference path for the
+    -- later shop, gacha and energy operations: validate, deduct, commit, and
+    -- answer with an empty body exactly like the original server does.
+    ConsumeItemReq = function(request, context)
+      if not (ops and ops.wallet and ops.transact) then return nil, "READ_ONLY" end
+      local wanted = costParams(request.items)
+      local saved, failure = ops.transact(ops.key("consume", context), {items = wanted},
+        function(draft, allocate)
+          local wallet, reason = ops.wallet.new(draft.items, allocate)
+          if not wallet then return nil, reason end
+          local paid, refused = wallet:deduct(wanted)
+          if not paid then return nil, refused end
+          local written, why = wallet:commit(draft, actor.uin)
+          if not written then return nil, why end
+          return {items = paid}
+        end)
+      if not saved then return nil, failure end
+      adopt(profile, saved.profile)
+      return {}
+    end,
     GetAllCardsReq = function() return {cardList = cards, syncKey = 1} end,
     GetAllBadgesReq = function() return {badges = profile.badges, syncKey = 1} end,
     GetCardAllTeamReq = function() return {teams = profile.teams} end,
@@ -178,7 +246,7 @@ local function buildReplies(profile, cards, fashions)
   return replies
 end
 
-function Bootstrap.install(store, trace, menu)
+function Bootstrap.install(store, trace, menu, Wallet)
   local net, pb = require("Net"), require("pb")
   if net.standalone then return end
   local loginWindow = require("LoginWindow")
@@ -186,6 +254,48 @@ function Bootstrap.install(store, trace, menu)
   local codes = ProtoEnum.RET_CODE
   local replies, generation, starting, skipAutoLogin = nil, 0, false, false
   local loginWorker, retryGeneration, pendingSlot
+  local revision, sessionId
+
+  -- Wallet refusals speak the original return codes, so the client's own
+  -- "not enough" toast keeps working instead of showing a generic failure.
+  local walletFailures = {
+    ITEM_NOT_ENOUGH = "RC_ITEM_NOT_ENOUGH",
+    ITEM_OVERFLOW = "RC_ITEM_COUNT_MAX",
+    UID_EXHAUSTED = "RC_ID_EXHAUSTED",
+    INVALID_ITEMS = "RC_INTERNAL_DATA_ERROR",
+    DUPLICATE_ITEM_UID = "RC_INTERNAL_DATA_ERROR",
+    INVALID_ITEM = "RC_PARAM_ERROR",
+    INVALID_ITEM_ID = "RC_PARAM_ERROR",
+    INVALID_ITEM_UID = "RC_PARAM_ERROR",
+    INVALID_ITEM_COUNT = "RC_PARAM_ERROR",
+    INVALID_ITEM_EXPIRY = "RC_PARAM_ERROR",
+    INVALID_ITEM_UIN = "RC_PARAM_ERROR",
+    READ_ONLY = "RC_INTERNAL_DATA_ERROR",
+  }
+  local walletMessages = {
+    ITEM_NOT_ENOUGH = "物品数量不足",
+    ITEM_OVERFLOW = "物品数量已达上限",
+    UID_EXHAUSTED = "存档计数已达上限",
+  }
+
+  local function walletRefusal(failure)
+    return codes[walletFailures[failure] or "RC_INTERNAL_DATA_ERROR"] or codes.RC_INTERNAL_DATA_ERROR,
+      walletMessages[failure] or "本地物品数据不可用"
+  end
+
+  -- A stable key per logical operation: the same resent request maps to the
+  -- same receipt, a fresh request to a new one.
+  local function operationKey(kind, context)
+    return kind .. ":" .. tostring(sessionId or 0) .. ":" .. tostring(context and context.sequence or 0)
+  end
+
+  local function transact(key, params, apply)
+    if not store then return nil, "STORAGE_ERROR" end
+    local saved, failure = store:transact(revision, key, params, apply)
+    if not saved then return nil, failure end
+    revision = saved.revision
+    return saved
+  end
 
   local function warn(reason)
     trace(reason)
@@ -280,8 +390,20 @@ function Bootstrap.install(store, trace, menu)
         refuse(name, responseId, sequence, codes.RC_NO_MSG_HANDLER, "当前版本未实现此功能", onError)
         return
       end
+      -- A handler answers with a response table, or with nil plus a failure so
+      -- a refused wallet operation keeps its original return code.
+      local handled, response, failure = pcall(function()
+        return handler(request or {}, {sequence = sequence, resend = resend})
+      end)
+      if handled and response == nil then
+        local code, message = walletRefusal(failure)
+        trace("refused " .. tostring(name) .. " " .. tostring(failure))
+        refuse(name, responseId, sequence, code, message, onError)
+        return
+      end
       local ok, envelope = pcall(function()
-        local body = pb.encode(responseName, handler(request or {}))
+        assert(handled, response)
+        local body = pb.encode(responseName, response)
         assert(type(body) == "string", "protobuf response encoding failed")
         local packet = pb.encode("Msg", {head = {cmd = responseId, sequence = sequence,
           retCode = codes.RC_OK, resend = resend}, body = body})
@@ -371,7 +493,9 @@ function Bootstrap.install(store, trace, menu)
     if snapshot.revision ~= previousRevision + 1 then return failLogin("REVISION_CONFLICT") end
     if not validProfile(snapshot.profile) then return failLogin("INVALID_PROFILE") end
     if recovered then trace("storage-recovered") end
-    replies = buildReplies(snapshot.profile, cards, fashions)
+    revision, sessionId = snapshot.revision, snapshot.session
+    replies = buildReplies(snapshot.profile, cards, fashions,
+      {wallet = Wallet, transact = transact, key = operationKey})
     starting = true
     net.reconnectEnable = true
     trace("local-session " .. tostring(snapshot.session) .. (menu and (" slot=" .. menu.slots.active) or ""))
