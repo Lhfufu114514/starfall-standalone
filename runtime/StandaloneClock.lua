@@ -121,6 +121,25 @@ function Clock:start(kind, timestamp)
   error("unknown period '" .. tostring(kind) .. "'", 2)
 end
 
+-- Start of the next period after `timestamp`, as a Unix timestamp. The client
+-- consumes this as "time until the next daily refresh" (HeartBeat.nextRreshDaySec,
+-- LoginData.refreshDaySec), so it must agree with the same day/week/month keys
+-- the settlement path uses.
+function Clock:nextBoundary(kind, timestamp)
+  timestamp = timestamp == nil and self:now() or timestamp
+  if not isInteger(timestamp) then error("timestamp must be Unix seconds", 2) end
+  if kind == "day" then
+    return self:start("day", timestamp) + 86400
+  elseif kind == "week" then
+    return self:start("week", timestamp) + 604800
+  elseif kind == "month" then
+    local y, m = civilFromDays(localDay(timestamp, self.timezone, self.dayStart))
+    local first = daysFromCivil(m == 12 and y + 1 or y, m == 12 and 1 or m + 1, 1)
+    return first * 86400 + self.dayStart - self.timezone
+  end
+  error("unknown period '" .. tostring(kind) .. "'", 2)
+end
+
 -- A key that changes exactly once per period and never repeats.
 function Clock:key(kind, timestamp)
   timestamp = timestamp == nil and self:now() or timestamp
@@ -213,6 +232,19 @@ function Clock:migrate(state, timestamp)
   end
   next.seen = timestamp
   return next, events
+end
+
+-- Move a save's clock forward and report what crossed. The profile is mutated
+-- in place so the caller can run this inside the same session transaction that
+-- persists it; a malformed or missing record is rebuilt from the current
+-- instant, which is the one place a save is allowed to arm itself.
+function Clock.settle(profile, clock, timestamp)
+  local state = profile.clock
+  if not Clock.validState(state) then state = Clock.empty() end
+  local next, events = clock:migrate(state, timestamp)
+  if not next then return nil, events end
+  profile.clock = next
+  return events, next
 end
 
 -- Activity windows are data, not clock state: a window is any pair of stamps

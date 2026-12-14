@@ -105,7 +105,8 @@ local function makeCards(profile)
   return cards, fashions
 end
 
-local function buildReplies(profile, cards, fashions)
+local function buildReplies(profile, cards, fashions, dayBoundary)
+  dayBoundary = dayBoundary or refreshBoundary
   local actor = profile.actor
   local replies = {
     EnterGameReq = function()
@@ -134,7 +135,7 @@ local function buildReplies(profile, cards, fashions)
     HeartBeatReq = function()
       local now = os.time()
       return {maxResId = 0, sysStamp = now, resVersion = 415, debug = false,
-        loginDays = actor.loginDays, nextRreshDaySec = refreshBoundary(now)}
+      loginDays = actor.loginDays, nextRreshDaySec = dayBoundary(now)}
     end,
     GetAllCardFashionReq = function() return {ownFashions = fashions} end,
     GetSelfDetailInfoReq = function()
@@ -181,12 +182,21 @@ end
 -- Rebind reads to the latest snapshot. Writes always inspect the fresh draft,
 -- including when two requests were queued before the first one committed.
 function Bootstrap.bind(replies, snapshot, json, modules, shared)
+  -- T04: period keys are settled inside the same transaction (and revision)
+  -- that persists the change that crossed them, so recording the calendar
+  -- costs no extra write and a rollback can never mint a second reset.
+  local clock = shared and shared.clock
+  local Calendar = shared and shared.clockModule
   local function write(name, apply, after)
     replies[name] = function(request, context)
       if not context.session or not integer(context.sequence, 0) then return nil, "SESSION_CLOSED" end
       local key = table.concat({name, snapshot.session, context.sequence}, ":")
       local saved, reason = context.session:transact(key, request, function(draft, allocate)
         local result, code = apply(draft, request, context.session, allocate)
+        if result and Calendar and clock then
+          local events, failure = Calendar.settle(draft, clock, shared.now and shared.now() or os.time())
+          if not events then return nil, failure end
+        end
         if result and shared then
           local settled, failure = shared.energy.settle(draft, shared, allocate)
           if not settled then return nil, failure end
@@ -218,6 +228,12 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
   local replies, generation, starting, skipAutoLogin = nil, 0, false, false
   local loginWorker, retryGeneration, pendingSlot, projectedRevision
   local tick, due, purchaseDay
+  -- T04: every day boundary in this runtime comes from the same calendar.
+  local clock = shared and shared.clock
+  local function dayBoundary(timestamp)
+    if clock then return clock:nextBoundary("day", timestamp) end
+    return refreshBoundary(timestamp)
+  end
 
   local function warn(reason)
     trace(reason)
@@ -321,7 +337,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
   end
   local function project(snapshot, cards, fashions)
     if not cards then cards, fashions = makeCards(snapshot.profile) end
-    replies = buildReplies(snapshot.profile, cards, fashions)
+    replies = buildReplies(snapshot.profile, cards, fashions, dayBoundary)
     if modules then Bootstrap.bind(replies, snapshot, json, modules, shared) end
     if shared then
       due = shared.energy.deadline(snapshot.profile, shared.clock)
@@ -555,7 +571,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     LoginData.SetSeverTime(timestamp)
     LoginData.SetSeverVersion(clientVersion)
     LoginData.SetTimeScale(1)
-    LoginData.SetRefreshDaySec(refreshBoundary(timestamp))
+    LoginData.SetRefreshDaySec(dayBoundary(timestamp))
     LoginData.SaveTimezoneOffset(0)
     LoginData.SaveLoginData({openId = snapshot.profile.actor.openId, token = "standalone-session"})
     GuideMgr.jumpNewHand = true
