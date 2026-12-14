@@ -105,12 +105,15 @@ local function makeCards(profile)
   return cards, fashions
 end
 
-local function buildReplies(profile, cards, fashions, dayBoundary)
+local function buildReplies(profile, cards, fashions, dayBoundary, sharedClock)
   dayBoundary = dayBoundary or refreshBoundary
+  local function currentTime()
+    return sharedClock and sharedClock:now() or os.time()
+  end
   local actor = profile.actor
   local replies = {
     EnterGameReq = function()
-      return {actorExist = true, actor = actor, sysStamp = os.time(), svrVersion = clientVersion,
+      return {actorExist = true, actor = actor, sysStamp = currentTime(), svrVersion = clientVersion,
         settings = profile.settings, openSvrTime = actor.createStamp}
     end,
     GetActorInfoReq = function() return {actor = actor} end,
@@ -133,7 +136,7 @@ local function buildReplies(profile, cards, fashions, dayBoundary)
       return {featureIds = request.featureIds or {}, openFeatureIds = {}}
     end,
     HeartBeatReq = function()
-      local now = os.time()
+      local now = currentTime()
       return {maxResId = 0, sysStamp = now, resVersion = 415, debug = false,
       loginDays = actor.loginDays, nextRreshDaySec = dayBoundary(now)}
     end,
@@ -193,12 +196,15 @@ function Bootstrap.bind(replies, snapshot, json, modules, shared)
       local key = table.concat({name, snapshot.session, context.sequence}, ":")
       local saved, reason = context.session:transact(key, request, function(draft, allocate)
         local result, code = apply(draft, request, context.session, allocate)
-        if result and Calendar and clock then
-          local events, failure = Calendar.settle(draft, clock, shared.now and shared.now() or os.time())
-          if not events then return nil, failure end
-        end
         if result and shared then
-          local settled, failure = shared.energy.settle(draft, shared, allocate)
+          -- One reading per settlement: the period keys and the energy state
+          -- must agree on which instant it is, even right at the 05:00 boundary.
+          local now = clock and clock:now() or os.time()
+          if Calendar and clock then
+            local events, failure = Calendar.settle(draft, clock, now)
+            if not events then return nil, failure end
+          end
+          local settled, failure = shared.energy.settle(draft, shared, allocate, now)
           if not settled then return nil, failure end
         end
         return result, code
@@ -337,7 +343,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
   end
   local function project(snapshot, cards, fashions)
     if not cards then cards, fashions = makeCards(snapshot.profile) end
-    replies = buildReplies(snapshot.profile, cards, fashions, dayBoundary)
+    replies = buildReplies(snapshot.profile, cards, fashions, dayBoundary, clock)
     if modules then Bootstrap.bind(replies, snapshot, json, modules, shared) end
     if shared then
       due = shared.energy.deadline(snapshot.profile, shared.clock)
@@ -347,7 +353,16 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
   end
 
   local function prepare(draft, allocate)
-    return shared.energy.settle(draft, shared, allocate)
+    -- Login and the timer share this settlement. It advances the period keys
+    -- with the same instant the energy state sees, inside the session's
+    -- existing commit, so the first home screen and every cross-day tick keep
+    -- the calendar current without waiting for a purchase.
+    local now = clock and clock:now() or os.time()
+    if shared.clockModule and clock then
+      local events, failure = shared.clockModule.settle(draft, clock, now)
+      if not events then return nil, failure end
+    end
+    return shared.energy.settle(draft, shared, allocate, now)
   end
 
   -- The original purchase and exchange handlers read ActorData immediately.
@@ -525,7 +540,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
       actor.level = startLevel
     end
     if firstLogin then
-      actor.createStamp = os.time()
+      actor.createStamp = clock and clock:now() or os.time()
     end
     local configured, cards, fashions = pcall(makeCards, snapshot.profile)
     if not configured then
@@ -553,7 +568,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     local previousRevision = snapshot.revision
     if menu then
       if shared then shared.syncKey = 1 end
-      snapshot, failure = menu.slots:beginSession(previousRevision, os.time(), shared and prepare)
+      snapshot, failure = menu.slots:beginSession(previousRevision, clock and clock:now() or os.time(), shared and prepare)
     else
       snapshot, failure = store:beginSession(previousRevision)
     end
@@ -566,7 +581,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     starting = true
     net.reconnectEnable = true
     trace("local-session " .. tostring(snapshot.session) .. (menu and (" slot=" .. menu.slots.active) or ""))
-    local timestamp = os.time()
+    local timestamp = clock and clock:now() or os.time()
     LoginData.ClearData()
     LoginData.SetSeverTime(timestamp)
     LoginData.SetSeverVersion(clientVersion)

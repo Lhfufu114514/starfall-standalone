@@ -90,9 +90,8 @@ local ok, failure = xpcall(function()
   local slots = Slots.new(factory)
   local clock = Clock.new()
   -- T04: one calendar shared by every system: the instance answers "what time
-  -- is it", the module turns an instant into a period key, and `now` keeps a
-  -- single wall-clock reading point for the settle path.
-  local shared = {items=Items, wallet=Wallet, energy=Energy, clock=clock, clockModule=Clock, now=os.time,
+  -- is it" and the module turns that single reading into the period keys.
+  local shared = {items=Items, wallet=Wallet, energy=Energy, clock=clock, clockModule=Clock,
     limits={[Energy.ENERGY_ITEM]=Energy.overflow}}
   Bootstrap.install(factory(1), trace, Menu.new(slots, View, trace), json, {Members, Teams, Wallet, Energy}, shared)
 end, debug.traceback)

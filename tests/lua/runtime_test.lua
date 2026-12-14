@@ -640,6 +640,109 @@ if case == "packed-wallet" or case == "packed-wallet-restart" then
   end
   local log = read(bridgePath .. "diagnostics/lua.log")
   assert(not log:find("dispatch-error") and not log:find("push-") and not log:find("encode-error"),log)
+elseif case == "packed-calendar" or case == "packed-calendar-restart" then
+  -- T04 follow-up (#35): the calendar is armed by the login settlement and
+  -- advanced by the same timer commit that settles energy. The composed
+  -- entry, the original callbacks and the real profile.json are exercised.
+  local first = case == "packed-calendar"
+  local Clock = require("StandaloneClock")
+  local probe = Clock.new()
+  local now = first and 1797000000 or 1797090000
+  os.time = function() return now end
+  local path = bridgePath .. "profile.json"
+  local function doc() return Json.decode(read(path)) end
+  local function state() return doc().profile end
+  local function pulse()
+    for callback in pairs(activeUpdates) do
+      if callback ~= LoginMgr.HeartBeatCheckLoop then callback() end
+    end
+    drain()
+  end
+  local keys = probe:keys(now)
+  loginWindow.OnShowAnimationEnd()
+  if first then
+    menu.create("Calendar")
+    local created = doc()
+    assert(created.profile.clock == nil, "a fresh slot must not carry a calendar before login")
+    menu.choose()
+    drain()
+    assert(beginHome == 1 and ActorMgr.necessaryInfoSuccess, "first entry did not reach home")
+    local p = state()
+    assert(p.clock and p.clock.day == keys.day and p.clock.week == keys.week and p.clock.month == keys.month,
+      "first home must already expose day/week/month keys")
+    assert(p.clock.seen == now, "first home must record the settlement instant")
+    assert(p.actor.energy.buyDay == keys.day, "energy calendar and period keys must agree")
+    assert(doc().revision == created.revision + 2, "only createStamp save and login may write")
+  else
+    menu.click("slot-1")
+    local before = doc()
+    menu.choose()
+    drain()
+    assert(beginHome == 1 and ActorMgr.necessaryInfoSuccess, "restart did not reach home")
+    local p = state()
+    assert(p.clock.day == keys.day and p.clock.week == keys.week and p.clock.month == keys.month,
+      "next-day cold start must advance the keys during login")
+    assert(p.clock.seen == now)
+    local armedSeen = p.clock.seen
+    assert(p.actor.energy.buyDay == keys.day)
+    assert(p.actor.energy.curBuyTimes == 0, "no purchase should be needed to advance the day")
+    assert(doc().revision == before.revision + 1, "cold-start settlement must be the login commit itself")
+    -- Roll the wall clock back 90,000 seconds; a write must not rewind the keys.
+    now = now - 90000
+    assert(probe:key("day", now) < keys.day)
+    local settled = doc().revision
+    Net.Send("BuyCountResourceReq", {timesType=1, count=1})
+    drain()
+    local after = state()
+    assert(doc().revision == settled + 1)
+    assert(after.clock.day == keys.day and after.clock.week == keys.week and after.clock.month == keys.month,
+      "a backwards clock change must not rewind the calendar")
+    assert(after.clock.seen == armedSeen, string.format("a rollback must not move seen: %s -> %s (now %s)",
+      tostring(armedSeen), tostring(after.clock.seen), tostring(now)))
+    assert(after.actor.energy.buyDay == keys.day)
+    -- Online crossing: three more days, then the existing timer callback.
+    now = now + 3 * 86400
+    local later = probe:keys(now)
+    local beforeTick = doc().revision
+    pulse()
+    local ticked = state()
+    assert(ticked.clock.day == later.day and ticked.clock.week == later.week and ticked.clock.month == later.month,
+      "online crossing must settle the calendar through the timer")
+    assert(ticked.clock.seen == now)
+    assert(ticked.actor.energy.buyDay == later.day)
+    assert(doc().revision == beforeTick + 1, "the timer settlement must be exactly one commit")
+    local settledBytes = read(path)
+    pulse()
+    pulse()
+    assert(read(path) == settledBytes, "repeated refresh must not settle twice")
+    Net.Send("GetEnergyRecoverInfoReq", {})
+    drain()
+    assert(read(path) == settledBytes, "reading energy must not write a settlement")
+    -- The next ordinary write reuses the same clock without moving the keys.
+    Net.Send("BuyCountResourceReq", {timesType=1, count=1})
+    drain()
+    local bought = state()
+    assert(doc().revision == beforeTick + 2)
+    assert(bought.clock.day == later.day and bought.clock.seen == now)
+    assert(bought.actor.energy.curBuyTimes == 1, "a purchase after the crossing belongs to the new day")
+    -- Heartbeat is answered by the same clock. The original Net.Send has no
+    -- waiter for this response, so read the envelope as the dispatcher sees it.
+    local beats = {}
+    local previousDispatch = Net.LuaMsgDispatcher
+    Net.LuaMsgDispatcher = function(message, data)
+      if message == Proto.MsgIdByName.HeartBeatRsp then
+        local packet = pb.decode("Msg", data)
+        beats[#beats + 1] = pb.decode("HeartBeatRsp", packet.body)
+      end
+      return previousDispatch(message, data)
+    end
+    Net.Send("HeartBeatReq", {})
+    drain()
+    Net.LuaMsgDispatcher = previousDispatch
+    local beat = beats[1]
+    assert(beat and beat.sysStamp == now and beat.nextRreshDaySec == probe:nextBoundary("day", now),
+      "heartbeat must read the shared clock")
+  end
 elseif case == "packed-roster" or case == "packed-roster-restart" then
   local first = case == "packed-roster"
   for _, name in ipairs({"TeamData", "TeamService", "FormationData", "FormationService", "BattleService"}) do

@@ -92,9 +92,11 @@ end
 
 -- Advance only a private draft. An earlier clock reading cannot re-open a
 -- previously spent purchase period. Keep the remaining fraction of a tick.
-function Energy.settle(draft, shared, allocate)
+-- The caller may pass the instant it already read for this settlement so the
+-- calendar keys and the energy state are derived from one timestamp.
+function Energy.settle(draft, shared, allocate, timestamp)
   local items, clock = shared.items, shared.clock
-  local now = clock:now()
+  local now = timestamp == nil and clock:now() or timestamp
   for index = #draft.items, 1, -1 do
     if not items.available(draft.items[index], now) then table.remove(draft.items, index) end
   end

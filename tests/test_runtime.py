@@ -70,6 +70,13 @@ def test_energy_and_wallet_through_original_services(tmp_path):
     run_case("packed-wallet-restart", tmp_path)
 
 
+def test_calendar_is_armed_by_login_and_advanced_by_the_shared_timer(tmp_path):
+    (tmp_path / "StarfallStandalone/diagnostics").mkdir(parents=True)
+    (tmp_path / "o").write_bytes(compose(ROOT / "runtime", ROOT / "config/local-seed.json"))
+    run_case("packed-calendar", tmp_path)
+    run_case("packed-calendar-restart", tmp_path)
+
+
 def test_packed_session_commit_reaches_next_original_reader(tmp_path):
     # Add one test operation to the local request table. The production entry,
     # storage, waiter, scene handler and original scene consumer run unmodified.
