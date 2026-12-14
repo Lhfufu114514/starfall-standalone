@@ -23,7 +23,12 @@
     "attrItemIds": []
   },
   "settings": "",
-  "cards": [{"cardUid": 1, "cardId": 10000101, "level": 1, "grade": 0, "quality": 0, "exp": 0}],
+  "cards": [
+    {"cardUid": 1, "cardId": 10000101, "level": 1, "grade": 0, "quality": 0, "exp": 0},
+    {"cardUid": 2, "cardId": 10000104, "level": 1, "grade": 0, "quality": 0, "exp": 0},
+    {"cardUid": 3, "cardId": 10000118, "level": 1, "grade": 0, "quality": 0, "exp": 0},
+    {"cardUid": 4, "cardId": 10000134, "level": 1, "grade": 0, "quality": 0, "exp": 0}
+  ],
   "items": [
     {"itemUid": 101, "uin": 10001, "itemId": 21000001, "count": 1500, "expireStamp": 0},
     {"itemUid": 102, "uin": 10001, "itemId": 21000003, "count": 5000, "expireStamp": 0},
@@ -32,7 +37,19 @@
     {"itemUid": 105, "uin": 10001, "itemId": 21000009, "count": 80, "expireStamp": 0},
     {"itemUid": 106, "uin": 10001, "itemId": 21000013, "count": 5, "expireStamp": 0},
     {"itemUid": 107, "uin": 10001, "itemId": 21030401, "count": 2, "expireStamp": 0},
-    {"itemUid": 108, "uin": 10001, "itemId": 21020004, "count": 2, "expireStamp": 0}
+    {"itemUid": 108, "uin": 10001, "itemId": 21020004, "count": 2, "expireStamp": 0},
+    {"itemUid": 109, "uin": 10001, "itemId": 21120101, "count": 1, "expireStamp": 0},
+    {"itemUid": 110, "uin": 10001, "itemId": 21120102, "count": 1, "expireStamp": 0},
+    {"itemUid": 111, "uin": 10001, "itemId": 21120103, "count": 1, "expireStamp": 0},
+    {"itemUid": 112, "uin": 10001, "itemId": 21120104, "count": 1, "expireStamp": 0},
+    {"itemUid": 113, "uin": 10001, "itemId": 21140001, "count": 1, "expireStamp": 0},
+    {"itemUid": 114, "uin": 10001, "itemId": 21140002, "count": 1, "expireStamp": 0},
+    {"itemUid": 115, "uin": 10001, "itemId": 21140003, "count": 1, "expireStamp": 0},
+    {"itemUid": 116, "uin": 10001, "itemId": 21140004, "count": 1, "expireStamp": 0},
+    {"itemUid": 117, "uin": 10001, "itemId": 21140005, "count": 1, "expireStamp": 0},
+    {"itemUid": 118, "uin": 10001, "itemId": 21140006, "count": 1, "expireStamp": 0},
+    {"itemUid": 119, "uin": 10001, "itemId": 21140007, "count": 1, "expireStamp": 0},
+    {"itemUid": 120, "uin": 10001, "itemId": 21140008, "count": 1, "expireStamp": 0}
   ],
   "badges": [],
   "teams": [],

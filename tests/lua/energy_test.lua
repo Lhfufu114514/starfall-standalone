@@ -4,8 +4,7 @@ package.path = root .. "/runtime/?.lua;" .. package.path
 -- Runtime config stubs: the real values come from the client's tables, so the
 -- test pins the same numbers the extraction found.
 local NOW = 1797000000
-local REAL_TIME = os.time
-os.time = function() return NOW end
+ProtoEnum = {TUPLE_TYPE = {ITEM=1}}
 
 TableData = {
   GetConfig = function(id, name)
@@ -17,8 +16,8 @@ TableData = {
       local rows = {
         [70010002] = {int_value = 360},
         [70010003] = {int_value = 1650},
-        [70010041] = {array_value = {"1:21110001:1", "1:21110004:1"}},
-        [70010042] = {array_value = {"1:21110002:1"}},
+        [70010041] = {array_value = "21110004|21110003|21110001"},
+        [70010042] = {array_value = "21110006|21110005|21110002"},
       }
       return rows[id]
     end
@@ -28,6 +27,7 @@ TableData = {
         [21110002] = {view_item = {"1:21000004:120"}},
         [21110004] = {view_item = {"1:21000004:60"}},
         [21000001] = {},
+        [21000004] = {},
       }
       return rows[id]
     end
@@ -38,7 +38,7 @@ TableData = {
     local rows = {}
     for index = 1, 8 do
       rows[index] = {type = 1, start = index, finish = index,
-        cost = "1:21000001:" .. (40 + index * 20), reward = "1:21000004:100"}
+        cost = {"1:21000001:" .. (40 + index * 20)}, reward = {"1:21000004:100"}}
     end
     rows[9] = {type = 2, start = 1, finish = 1, cost = "1:21000001:1", reward = "1:21000004:1"}
     return rows
@@ -58,41 +58,40 @@ local function row(uid, itemId, count)
   return {itemUid = uid, uin = 10001, itemId = itemId, count = count, expireStamp = 0}
 end
 
-local function copy(items)
-  local draft = {}
-  for index, entry in ipairs(items) do
-    draft[index] = {itemUid = entry.itemUid, uin = entry.uin, itemId = entry.itemId,
-      count = entry.count, expireStamp = entry.expireStamp}
-  end
-  return draft
+local json = require("StandaloneJson")
+local shared = {items=Items, energy=Energy, wallet=require("StandaloneWallet"),
+  clock=require("StandaloneClock").new({now=function() return NOW end})}
+local original, batches = shared.wallet.apply, 0
+shared.wallet.apply = function(...)
+  batches=batches+1
+  return original(...)
 end
 
 local function harness(profile)
-  local replies, pushed = {}, {}
-  local shared = {items = Items, push = function(name, payload) pushed[#pushed + 1] = {name, payload} end}
+  local replies, changes = {}, {}
   local uid = 900
-  local function write(name, apply, after)
-    replies[name] = function(request)
-      local draft = {profile = profile, actor = profile.actor, items = copy(profile.items)}
-      local result, code, changed = apply(draft, request, nil, function()
-        uid = uid + 1
-        return uid
-      end)
-      if result == nil then return nil, code end
-      profile.items = draft.items
-      profile.actor = draft.actor
-      if after then after(profile, request, changed) end
-      return result
-    end
+  local function allocate() uid=uid+1 return uid end
+  local function change(apply, request)
+    local draft = json.decode(json.encode(profile))
+    local result, reason = apply(draft, request, nil, allocate)
+    if not result then return nil, reason end
+    assert(Energy.settle(draft, shared, allocate))
+    local delta = Items.delta(profile.items, draft.items)
+    if delta then changes[#changes+1] = delta end
+    profile.items, profile.actor = draft.items, draft.actor
+    return result
   end
-  Energy.bind(replies, profile, write, {}, shared)
-  return replies, pushed
+  assert(change(function() return {} end))
+  Energy.bind(replies,profile,function(name, apply)
+    replies[name]=function(request) return change(apply,request) end
+  end,json,shared)
+  return replies, changes
 end
 
 -- 1. A fresh save starts empty, one tick short of the level cap timer.
 local fresh = {actor = {uin = 10001, level = 3}, items = {}}
 local replies, pushed = harness(fresh)
-local info = replies.GetEnergyRecoverInfoReq({})
+local info = assert(replies.GetEnergyRecoverInfoReq({}).info, "missing info envelope")
 equal(info.curEnergy, 0, "fresh energy")
 equal(info.energyRecoverLimit, 90, "fresh limit")
 equal(info.nextRecoverStamp, NOW + 360, "fresh next")
@@ -103,7 +102,7 @@ equal(#pushed, 0, "fresh no push")
 -- 2. At the cap no timer is reported.
 local full = {actor = {uin = 10001, level = 3}, items = {row(1, 21000004, 90)}}
 local fullReplies, fullPush = harness(full)
-info = fullReplies.GetEnergyRecoverInfoReq({})
+info = fullReplies.GetEnergyRecoverInfoReq({}).info
 equal(info.curEnergy, 90, "full energy")
 equal(info.nextRecoverStamp, 0, "full next")
 equal(info.recoverDoneStamp, 0, "full done")
@@ -113,20 +112,20 @@ equal(#fullPush, 0, "full no push")
 local stale = {actor = {uin = 10001, level = 3, energy = {nextRecoverStamp = NOW - 3600}},
   items = {row(2, 21000004, 10)}}
 local staleReplies, stalePush = harness(stale)
-info = staleReplies.GetEnergyRecoverInfoReq({})
+info = staleReplies.GetEnergyRecoverInfoReq({}).info
 equal(info.curEnergy, 21, "recovered 11 ticks")
 equal(stale.actor.energy.nextRecoverStamp, NOW - 3600 + 11 * 360, "recovered anchor")
 equal(#stalePush, 1, "recovered push")
-equal(stalePush[1][2].items[1].count, 21, "recovered pushed count")
+equal(batches, 1, "natural recovery uses the common wallet")
+equal(stalePush[1].items[1].count, 21, "recovered pushed count")
 
 -- 4. A later read without elapsed time changes nothing and pushes nothing.
-local idlePush = 0
-local idleCount = stalePush[1][2].items[1].count
+local idleCount = stalePush[1].items[1].count
 local before = #stalePush
-info = staleReplies.GetEnergyRecoverInfoReq({})
+info = staleReplies.GetEnergyRecoverInfoReq({}).info
 equal(info.curEnergy, idleCount, "idle unchanged")
 equal(#stalePush, before, "idle no push")
-idlePush = idlePush + 0
+
 
 -- 5. Exchange converts only candidate items at the table rate.
 local wallet = {actor = {uin = 10001, level = 3}, items = {row(3, 21110001, 2), row(4, 21000005, 1)}}
@@ -136,6 +135,7 @@ assert(result, "exchange result " .. tostring(code))
 equal(Items.count(wallet.items, 21000004), 30, "exchange rate")
 equal(Items.count(wallet.items, 21110001), 1, "exchange spent")
 equal(#exchangePush, 1, "exchange push")
+equal(batches, 2, "exchange uses the common wallet")
 local none, reason = exchangeReplies.ExchangeEnergyReq({items = {[4] = 1}})
 equal(none, nil, "exchange not candidate")
 equal(reason, "ENERGY_EXCHANGE_UNAVAILABLE", "exchange code")
@@ -154,10 +154,12 @@ equal(Items.uid(empty.items[#empty.items]), 901, "exchange uid")
 -- 7. Buying charges 欧泊 per purchase number and grants energy.
 local shop = {actor = {uin = 10001, level = 3}, items = {row(6, 21000001, 200)}}
 local shopReplies, shopPush = harness(shop)
+local beforeBuy = batches
 local bought = shopReplies.BuyCountResourceReq({timesType = 1, count = 2})
+equal(batches, beforeBuy+1, "purchase uses a single wallet batch")
 assert(bought, "buy result")
 equal(bought.timesType, 1, "buy timesType")
-equal(bought.cntResources[21000004], 200, "buy reward")
+equal(bought.cntResources[1], 2, "purchased count from EnergyService")
 equal(Items.count(shop.items, 21000001), 60, "buy cost")
 equal(shop.actor.energy.curBuyTimes, 2, "buy times")
 equal(#shopPush, 1, "buy push")
@@ -173,11 +175,35 @@ equal(reason, "INVALID_BUY_TIMES", "buy over max")
 none, reason = broke.BuyCountResourceReq({timesType = 1, count = 1})
 equal(reason, "ITEM_NOT_ENOUGH", "buy short")
 
--- 9. Purchased energy is clamped by the overflow table, not the level cap.
+-- 9. Purchases can exceed the natural cap, but never lose part of a paid grant.
 local topping = {actor = {uin = 10001, level = 3}, items = {row(8, 21000004, 90), row(9, 21000001, 500)}}
 local toppingReplies = harness(topping)
 assert(toppingReplies.BuyCountResourceReq({timesType = 1, count = 1}), "topping buy")
 equal(Items.count(topping.items, 21000004), 190, "topping passes level cap")
 
-os.time = REAL_TIME
+local expired = {actor={level=3,uin=10001},items={row(11,21110004,1)}}
+expired.items[1].expireStamp=NOW-1
+assert(not harness(expired).ExchangeEnergyReq({items={[11]=1}}))
+local near = {actor={level=3,uin=10001},items={row(12,21000004,1600),row(13,21000001,120)}}
+assert(not harness(near).BuyCountResourceReq({timesType=1,count=1}))
+equal(Items.count(near.items,21000001),120,"over cap must not charge")
+local exact = {actor={level=3,uin=10001},items={row(1,21000004,1550),row(2,21000001,60)}}
+assert(harness(exact).BuyCountResourceReq({timesType=1,count=1}))
+assert(Items.count(exact.items,21000004)==1650 and Items.count(exact.items,21000001)==0)
+local short = {actor={level=3,uin=10001},items={row(1,21000001,59)}}
+assert(not harness(short).BuyCountResourceReq({timesType=1,count=1}))
+assert(Items.count(short.items,21000001)==59 and short.actor.energy.curBuyTimes==0)
+local fullDay={actor={level=3,uin=10001},items={row(1,21000001,1040)}}
+local all=harness(fullDay)
+assert(all.BuyCountResourceReq({timesType=1,count=8}).cntResources[1]==8)
+assert(Items.count(fullDay.items,21000001)==0 and Items.count(fullDay.items,21000004)==800)
+assert(not all.BuyCountResourceReq({timesType=1,count=1}))
+local start=shared.clock:start("day", NOW)
+NOW=start+86400-1
+assert(Energy.settle(fullDay,shared) and fullDay.actor.energy.curBuyTimes==8)
+NOW=NOW+1
+assert(Energy.settle(fullDay,shared) and fullDay.actor.energy.curBuyTimes==0)
+fullDay.actor.energy.curBuyTimes=3
+NOW=NOW-1
+assert(Energy.settle(fullDay,shared) and fullDay.actor.energy.curBuyTimes==3)
 print("ENERGY_OK")

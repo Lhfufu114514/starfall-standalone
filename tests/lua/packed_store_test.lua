@@ -508,6 +508,28 @@ local function production()
   return PackedStore.new(root, json, profile, nil, bootstrap.validProfile, bootstrap.migrateLegacy)
 end
 
+tests["wallet-legacy"] = function()
+  local current = production()
+  assert(current:load())
+  local doc = json.decode(read(main))
+  doc.profile.cards = {doc.profile.cards[1]}
+  doc.profile.cards[1].cardUid = 505
+  doc.profile.items = {{itemUid=510, uin=10001, itemId=21000004, count=80, expireStamp=0}}
+  doc.profile._store.lastUid = 505
+  local original = json.encode(doc)
+  write(main,original)
+  write(backup,original)
+  local opened = assert(current:load())
+  assert(not opened.recovered and read(main)==original and read(backup)==original)
+  local saved = assert(current:transact(opened.revision,"grant",{},function(p, allocate)
+    return {uid=allocate()}
+  end))
+  assert(saved.receipt.result.uid==511 and read(backup)==original)
+  doc.profile._store.lastUid=504
+  write(main,json.encode(doc))
+  assert(current:load().recovered, "card UID corruption must still be rejected")
+end
+
 tests["legacy-empty-lists"] = function()
   local current = production()
   local old = assert(current:load())
@@ -666,6 +688,81 @@ local function login(slots, id)
   local session = assert(slots.session)
   assert(session:read().revision == first.revision)
   return session, first
+end
+
+-- Two consumers both preflight the same last balance. Use real slots and
+-- real files so a second consumer and a new process must see the commit.
+local function walletStore()
+  local items = require("StandaloneItems")
+  local wallet = require("StandaloneWallet")
+  ProtoEnum = {TUPLE_TYPE={ITEM=1}, SCENE_TYPE={MAIN_LINE=1}}
+  local ids = {[21000001]={},[21000003]={},[21110004]={}}
+  TableData = {GetConfig=function(id, name) assert(name=="BaseItem") return ids[id] end}
+  local bootstrap = require("StandaloneBootstrap")
+  local profile = json.decode(read("config/local-seed.json"))
+  local slots = require("StandaloneSlots").new(function(id)
+    return PackedStore.new(root,json,profile,nil,function(p)
+      return bootstrap.validProfile(p,json) and items.valid(p,json)
+    end,bootstrap.migrateLegacy,id)
+  end)
+  local shared = {items=items,clock={now=function() return 1797000000 end}}
+  local costs = {{tupleType=1,itemId=21000001,count=1500},{tupleType=1,itemId=21000003,count=50}}
+  local grants = {{tupleType=1,itemId=21110004,count=2},{tupleType=1,itemId=21000003,count=10}}
+  local function trade(draft, allocate)
+    local change, reason = wallet.apply(draft,costs,grants,shared,allocate)
+    if not change then return nil, reason end
+    draft.claimed = true
+    draft.remaining = (draft.remaining or 2)-1
+    return change
+  end
+  return slots, items, trade, function(p) return wallet.check(p,costs,shared) end
+end
+
+tests["wallet-commit"] = function()
+  local slots, items, trade, canPay = walletStore()
+  assert(slots:create("wallet"))
+  local session, first = login(slots,1)
+  local before=read(main)
+  local nextUid=json.decode(before).profile._store.lastUid+1
+  assert(canPay(first.profile))
+  local function checkRolledBack()
+    assert(read(main)==before and session:revision()==first.revision)
+    expectError("RECEIPT_NOT_FOUND",store():receipt("claim"))
+  end
+  -- A later domain rejecting a valid payment must not leave the grant,
+  -- consumed materials, marker or allocated UID behind.
+  expectError("DOMAIN_REJECTED",session:transact("claim",{offer=1},function(p,allocate)
+    assert(trade(p,allocate).granted[1].uid==nextUid and p.claimed)
+    return nil,"DOMAIN_REJECTED"
+  end))
+  checkRolledBack()
+  local rename=os.rename
+  os.rename=function(source, destination)
+    if destination==main then return nil,"interrupted",5 end
+    return rename(source,destination)
+  end
+  expectError("STORAGE_ERROR",session:transact("claim",{offer=1},trade))
+  os.rename=rename
+  checkRolledBack()
+  local saved=assert(session:transact("claim",{offer=1},trade))
+  assert(saved.receipt.result.granted[1].uid==nextUid and saved.profile.remaining==1)
+  assert(canPay(first.profile) and not canPay(saved.profile))
+  local bytes=read(main)
+  expectError("ITEM_NOT_ENOUGH",session:transact("other",{offer=2},trade))
+  expectError("OPERATION_CONFLICT",session:transact("claim",{offer=2},trade))
+  assert(read(main)==bytes and items.count(saved.profile.items,21000003)==4960)
+end
+
+tests["wallet-resume"] = function()
+  local slots, items = walletStore()
+  local session=login(slots,1)
+  local bytes=read(main)
+  local saved=assert(session:transact("claim",{offer=1},error))
+  assert(saved.replayed and read(main)==bytes)
+  local p, result=saved.profile,saved.receipt.result
+  assert(p.claimed and p.remaining==1 and #result.spent==2 and #result.granted==2)
+  assert(items.count(p.items,21000001)==0 and items.count(p.items,21000003)==4960)
+  assert(items.count(p.items,21110004)==2 and items.find(p.items,result.granted[1].uid).count==2)
 end
 
 local function countVisit(draft)
@@ -903,6 +1000,8 @@ end
 
 if case == "members" or case == "teams" or case == "formation" then
   seed = json.decode(read("config/local-seed.json"))
+  -- Grant the second member inside the test even when new games start with four.
+  seed.cards = {seed.cards[1]}
   seed.cards[1].cardUid = 9007199254740993
   tests[case] = function()
     dofile("tests/lua/members_teams_test.lua")(case, library(), login, function() return read(main) end)

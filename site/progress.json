@@ -2,12 +2,49 @@
   "schema_version": 1,
   "as_of": "2026-12-14",
   "milestone": {
-    "summary": "登录时选择存档，在原版成员页关注、查看故事、编队和改名。MuMu 已断网验证切档与冷启动，主线备战的编队筛选在已通过 1-6 的隔离档实测。",
+    "summary": "登录时选择存档，进入原版主页后可查看成员、编队和使用理性窗口。MuMu 已断网验证恢复倒计时、道具补充、欧泊购买、切档和冷启动。",
     "boundary": "普通队伍预设和主线战斗分别验收。开战、结算、招募、完整角色养成及其他业务系统待开发。",
     "resource_version": "A162.D415.O170.V6",
     "package_name": "dev.fallstar.standalone"
   },
   "evidence": [
+    {
+      "id": "wallet-host",
+      "kind": "host",
+      "result": "verified",
+      "title": "原版理性服务与钱包事务",
+      "date": "2026-12-14",
+      "summary": "原版配置核对新档的 20 项物品和四名成员，原服务验证理性恢复、扣款到账、时钟日界和冷启动。",
+      "details": [
+        "旧档保留角色与余额，在下一次成功写入时提高物品编号上界。",
+        "同一物品多笔需求合并校验，余额不足或超上限时整笔拒绝。",
+        "真实存档测试覆盖多项扣发、写盘中断、争用最后一笔余额与新进程重送。"
+      ],
+      "links": [
+        {
+          "label": "钱包和时钟验收",
+          "url": "https://github.com/luckyking232/starfall-standalone/blob/main/docs/wallet-energy.md"
+        }
+      ]
+    },
+    {
+      "id": "wallet-device",
+      "kind": "device",
+      "result": "verified",
+      "title": "MuMu · 理性恢复、用药与欧泊购买",
+      "date": "2026-12-14",
+      "summary": "旧档改名后用一份莹草精华，理性从 21 增至 81，再花 60 欧泊增至 181，返回主页数值一致。",
+      "details": [
+        "独立计时档离线累计从 20 补至 22，窗口倒计时过零后变为 23，返回主页仍为 23。",
+        "新建存档实际有 80/90 理性。另一个超额档打开窗口时仍为 120/90。"
+      ],
+      "links": [
+        {
+          "label": "集成 PR #32",
+          "url": "https://github.com/luckyking232/starfall-standalone/pull/32"
+        }
+      ]
+    },
     {
       "id": "members-device",
       "kind": "device",
@@ -704,6 +741,25 @@
         "outcome": "verified",
         "summary": "改名后保存，断网强停后重进，切档隔离和 1-8 原版编队筛选通过。",
         "records": ["members-device"]
+      }
+    },
+    {
+      "id": "RUN-07",
+      "area": "profile",
+      "implementation": "available",
+      "title": "钱包与理性恢复",
+      "summary": "点击主页理性加号查看恢复时间，使用持有的恢复道具或消耗欧泊购买理性。新档提供四名成员和 20 项物品。",
+      "keywords": ["钱包", "理性", "体力", "计时", "莹草", "欧泊", "T03", "T04", "T22"],
+      "boundary": "战斗扣除与返还、时段补给、复杂礼包和商店尚待接入。新档初始物品里没有恢复道具。",
+      "host": {
+        "outcome": "verified",
+        "summary": "原版服务、余额、时钟和旧档迁移回归通过。",
+        "records": ["wallet-host"]
+      },
+      "device": {
+        "outcome": "verified",
+        "summary": "断网实测改名、用药、购买和计时，旧档及新档分别验证。",
+        "records": ["wallet-device"]
       }
     },
     {

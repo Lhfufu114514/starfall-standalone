@@ -62,6 +62,14 @@ def test_original_members_and_teams_across_two_processes(tmp_path):
     run_case("packed-roster-restart", tmp_path)
 
 
+def test_energy_and_wallet_through_original_services(tmp_path):
+    (tmp_path / "StarfallStandalone/diagnostics").mkdir(parents=True)
+    (tmp_path / "StarfallStandalone/slots/2").mkdir(parents=True)
+    (tmp_path / "o").write_bytes(compose(ROOT / "runtime", ROOT / "config/local-seed.json"))
+    run_case("packed-wallet", tmp_path)
+    run_case("packed-wallet-restart", tmp_path)
+
+
 def test_packed_session_commit_reaches_next_original_reader(tmp_path):
     # Add one test operation to the local request table. The production entry,
     # storage, waiter, scene handler and original scene consumer run unmodified.

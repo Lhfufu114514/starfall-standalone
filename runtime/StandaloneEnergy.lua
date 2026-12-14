@@ -3,9 +3,8 @@
 -- The client reads energy from two places that must never disagree:
 --   * the home screen and every stage gate count item 21000004 in ActorData,
 --   * EnergyWindow asks GetEnergyRecoverInfoReq for the same number.
--- So the item row is the balance. Recovery is lazy: the first read after a
--- recovery tick materialises the new count inside a session transaction and
--- pushes SyncItemsRsp, which keeps the cached item count in step.
+-- So the item row is the balance. Settle before login reads, when a timer falls due, and
+-- after wallet writes. Opening the panel itself never creates a receipt.
 local Energy = {}
 
 local ENERGY_ITEM = 21000004 -- COMMON_ITEM_ID.ENERGY
@@ -23,215 +22,188 @@ local function config(id, name)
   return TableData.GetConfig(id, name, true)
 end
 
--- BaseFixed/BaseBuyTime keep their payload as "tupleType:itemId:count" text.
-local function tuple(text)
-  if type(text) ~= "string" then return nil end
-  local kind, itemId, count = text:match("^(%d+):(%d+):(%d+)$")
-  if not kind then return nil end
-  return {tupleType = tonumber(kind), itemId = tonumber(itemId), count = tonumber(count)}
+local function tuple(text, expected)
+  if type(text) ~= "string" then return end
+  local id, n = text:match("^1:(%d+):(%d+)$")
+  local count = tonumber(n)
+  if tonumber(id) == expected and integer(count) and count > 0 then return count end
+end
+
+local function item(id, count, uid)
+  return {tupleType=ProtoEnum.TUPLE_TYPE.ITEM, itemId=id, count=count, uid=uid}
+end
+
+local function award(draft, costs, gain, shared, allocate, now)
+  return shared.wallet.apply(draft, costs, {item(ENERGY_ITEM, gain)}, shared, allocate, now)
+end
+
+local function positiveSetting(id, name, field, fallback)
+  local row = config(id, name)
+  local value = row and row[field]
+  if integer(value) and value > 0 then return value end
+  return fallback
 end
 
 local function interval()
-  local row = config(RECOVER_BASE, "BaseFixed")
-  local value = row and row.int_value
-  return integer(value) and value > 0 and value or 360
+  return positiveSetting(RECOVER_BASE, "BaseFixed", "int_value", 360)
 end
 
 local function overflow()
-  local row = config(70010003, "BaseFixed")
-  local value = row and row.int_value
-  return integer(value) and value > 0 and value or STAMINA_CAP
+  return positiveSetting(70010003, "BaseFixed", "int_value", STAMINA_CAP)
 end
 
 local function levelCap(level)
-  local row = config(level, "BasePlayerLevelUp")
-  local value = row and row.max_energy
-  return integer(value) and value > 0 and value or 90
+  return positiveSetting(level, "BasePlayerLevelUp", "max_energy", 90)
 end
 
--- BaseItem.view_item names the item an energy copy turns into, e.g.
--- "1:21000004:60" for one 莹草精华.
 local function rateOf(itemId)
-  local row = config(itemId, "BaseItem")
-  local view = row and row.view_item
-  if type(view) ~= "table" then return nil end
-  for _, entry in ipairs(view) do
-    local value = tuple(entry)
-    if value and value.itemId == ENERGY_ITEM then return value.count end
-  end
-  return nil
-end
-
-local function candidates()
-  local allowed = {}
-  for _, base in ipairs({PRICE_BASE, PRICE_EXTRA}) do
-    local row = config(base, "BaseFixed")
-    for _, entry in ipairs(row and row.array_value or {}) do
-      local value = tuple(entry)
-      if value and rateOf(value.itemId) then allowed[value.itemId] = true end
+  for _, id in ipairs({PRICE_BASE, PRICE_EXTRA}) do
+    local row = config(id, "BaseFixed")
+    -- EnergyWindow.GetCostIds splits a string of bare IDs, not tuples.
+    for token in (row and row.array_value or ""):gmatch("[^|]+") do
+      if tonumber(token) == itemId then
+        local item = config(itemId, "BaseItem")
+        return item and item.view_item and tuple(item.view_item[1], ENERGY_ITEM)
+      end
     end
   end
-  return allowed
 end
 
--- Applies every recovery tick that has come due to the draft item row.
--- Returns the response message plus whether the committed balance changed.
-local function settle(draft, items, now, allocate)
+local function priceTable()
+  local offers = {}
+  for _, row in pairs(TableData.GetTable("BaseBuyTime")) do
+    if row.type == 1 then
+      for index = row.start, row.finish do offers[index] = row end
+    end
+  end
+  return offers
+end
+
+function Energy.valid(profile, json)
+  local s = profile.actor.energy
+  if s == nil then return true end
+  if not json.isObject(s) then return false end
+  for _, key in ipairs({"curBuyTimes", "nextRecoverStamp", "buyDay"}) do
+    local n = s[key]
+    if n ~= nil and (not integer(n) or n < 0) then return false end
+  end
+  return true
+end
+
+-- Advance only a private draft. An earlier clock reading cannot re-open a
+-- previously spent purchase period. Keep the remaining fraction of a tick.
+function Energy.settle(draft, shared, allocate)
+  local items, clock = shared.items, shared.clock
+  local now = clock:now()
+  for index = #draft.items, 1, -1 do
+    if not items.available(draft.items[index], now) then table.remove(draft.items, index) end
+  end
   local actor = draft.actor
   local state = actor.energy or {}
-  local cap = levelCap(actor.level)
-  local step = interval()
-  local stack = items.stack(draft.items, ENERGY_ITEM)
-  local base = stack and (stack.count or 0) or 0
-  local anchor = state.nextRecoverStamp
-  local ticks = 0
+  local day = clock:key("day", now)
+  if state.buyDay and day > state.buyDay then state.curBuyTimes = 0 end
+  state.buyDay = math.max(day, state.buyDay or day)
+  state.curBuyTimes = state.curBuyTimes or 0
+  state.maxBuyTimes = #priceTable()
+  local cap, step = levelCap(actor.level), interval()
+  local base = items.count(draft.items, ENERGY_ITEM)
+  local anchor = state.nextRecoverStamp or 0
   if base < cap then
-    if not integer(anchor) or anchor <= 0 then
+    if anchor <= 0 then
       anchor = now + step
     elseif now >= anchor then
-      ticks = math.min(cap - base, (now - anchor) // step + 1)
+      local ticks = math.min(cap - base, (now - anchor) // step + 1)
+      local changed, failure = award(draft, {}, ticks, shared, allocate, now)
+      if not changed then return nil, failure end
       base = base + ticks
-      stack = stack or items.grant(draft.items, ENERGY_ITEM, base, actor.uin, allocate)
-      if not stack then return nil, "ITEM_UID_EXHAUSTED" end
-      stack.count = base
-      anchor = base >= cap and 0 or (anchor + ticks * step)
+      anchor = anchor + ticks * step
     end
-  else
-    anchor = 0
   end
-  state.nextRecoverStamp = anchor
-  state.recoverDoneStamp = base >= cap and 0 or (anchor + (cap - base - 1) * step)
-  state.curBuyTimes = integer(state.curBuyTimes) and state.curBuyTimes or 0
-  state.maxBuyTimes = integer(state.maxBuyTimes) and state.maxBuyTimes or 8
+  state.nextRecoverStamp = base < cap and anchor or 0
+  state.recoverDoneStamp = base < cap and (anchor + (cap - base - 1) * step) or 0
+  -- Some earlier test saves also cached these derived values.
+  state.curEnergy, state.energyRecoverLimit = nil, nil
   actor.energy = state
-  return {
-    curEnergy = base,
-    energyRecoverLimit = cap,
-    curBuyTimes = state.curBuyTimes,
-    maxBuyTimes = state.maxBuyTimes,
-    nextRecoverStamp = state.nextRecoverStamp,
-    recoverDoneStamp = state.recoverDoneStamp,
-  }, ticks > 0
-end
-
--- Adds a fixed amount and clamps it to the same overflow the original
--- GetEnergyMax uses for purchased or exchanged energy.
-local function recharge(draft, items, amount, now, allocate)
-  local actor = draft.actor
-  local cap = overflow()
-  local stack = items.stack(draft.items, ENERGY_ITEM)
-  local base = stack and (stack.count or 0) or 0
-  local granted = math.max(0, math.min(cap - base, amount))
-  if granted == 0 then return base end
-  stack = stack or items.grant(draft.items, ENERGY_ITEM, granted, actor.uin, allocate)
-  if not stack then return nil, "ITEM_UID_EXHAUSTED" end
-  stack.count = base + granted
-  local state = actor.energy or {}
-  if not integer(state.nextRecoverStamp) or state.nextRecoverStamp <= 0 then
-    state.nextRecoverStamp = now + interval()
-  end
-  actor.energy = state
-  return stack.count
-end
-
-local function exchange(draft, request, items, now, allocate)
-  local entries = request.items
-  if type(entries) ~= "table" then return nil, "INVALID_ENERGY_EXCHANGE" end
-  local allowed = candidates()
-  local total, spend = 0, {}
-  for uid, count in pairs(entries) do
-    if not integer(uid) or not integer(count) or count <= 0 then return nil, "INVALID_ENERGY_EXCHANGE" end
-    local row = items.find(draft.items, uid)
-    if not row then return nil, "ITEM_NOT_EXIST" end
-    local itemId = items.id(row)
-    local rate = allowed[itemId] and rateOf(itemId)
-    if not rate then return nil, "ENERGY_EXCHANGE_UNAVAILABLE" end
-    if (row.count or 0) < count then return nil, "ITEM_NOT_ENOUGH" end
-    total = total + rate * count
-    spend[#spend + 1] = {uid = uid, count = count}
-  end
-  if #spend == 0 then return nil, "INVALID_ENERGY_EXCHANGE" end
-  for _, entry in ipairs(spend) do
-    local row, code = items.take(draft.items, entry.uid, entry.count)
-    if not row then return nil, code end
-  end
-  local grown, code = recharge(draft, items, total, now, allocate)
-  if grown == nil then return nil, code end
   return {}
 end
 
--- BuyCountResourceReq(timesType=1) buys energy copies. BaseBuyTime type=1 rows
--- carry the cost and the reward for each purchase number.
-local function buyRow(times)
-  local table_ = TableData.GetTable("BaseBuyTime")
-  for _, row in pairs(table_ or {}) do
-    if row.type == 1 and times >= (row.start or 0) and times <= (row.finish or 0) then return row end
+function Energy.deadline(profile, clock)
+  local s = profile.actor.energy
+  local due = (s.buyDay + 1) * 86400 + clock.dayStart - clock.timezone
+  if s.nextRecoverStamp > 0 then due = math.min(due, s.nextRecoverStamp) end
+  for _, item in ipairs(profile.items) do
+    if (item.expireStamp or 0) > 0 then due = math.min(due, item.expireStamp) end
   end
-  return nil
+  return due
 end
 
-local function buy(draft, request, items, now, allocate)
+local function info(profile, items)
+  local s = profile.actor.energy
+  return {curEnergy=items.count(profile.items, ENERGY_ITEM), energyRecoverLimit=levelCap(profile.actor.level),
+    curBuyTimes=s.curBuyTimes, maxBuyTimes=s.maxBuyTimes,
+    nextRecoverStamp=s.nextRecoverStamp, recoverDoneStamp=s.recoverDoneStamp}
+end
+
+local function exchange(draft, request, shared, allocate)
+  if type(request.items) ~= "table" then return nil, "INVALID_ENERGY_EXCHANGE" end
+  local items, now = shared.items, shared.clock:now()
+  local room = overflow() - items.count(draft.items, ENERGY_ITEM)
+  local gain, costs = 0, {}
+  for uid, count in pairs(request.items) do
+    if not integer(uid) or uid < 1 or not integer(count) or count < 0 then
+      return nil, "INVALID_ENERGY_EXCHANGE"
+    end
+    -- Clearing a previously selected slot leaves a zero alongside other items.
+    if count > 0 then
+      local row = items.find(draft.items, uid)
+      if not row or not items.available(row, now) then return nil, "ITEM_NOT_EXIST" end
+      local rate = rateOf(row.itemId)
+      if not rate then return nil, "ENERGY_EXCHANGE_UNAVAILABLE" end
+      if count > row.count then return nil, "ITEM_NOT_ENOUGH" end
+      if count > (room - gain) // rate then return nil, "ENERGY_OVERFLOW" end
+      gain = gain + count * rate
+      costs[#costs+1] = item(row.itemId, count, uid)
+    end
+  end
+  if gain == 0 then return nil, "INVALID_ENERGY_EXCHANGE" end
+  local changed, code = award(draft, costs, gain, shared, allocate, now)
+  if not changed then return nil, code end
+  return {}
+end
+
+local function buy(draft, request, shared, allocate)
   if request.timesType ~= 1 then return nil, "INVALID_TIMES_TYPE" end
-  local count = request.count
-  if not integer(count) or count <= 0 or count > 8 then return nil, "INVALID_BUY_TIMES" end
-  local state = draft.actor.energy or {}
-  local bought = integer(state.curBuyTimes) and state.curBuyTimes or 0
-  local cost, reward = 0, 0
-  for index = 1, count do
-    local row = buyRow(bought + index)
-    if not row then return nil, "INVALID_BUY_TIMES" end
-    local price, gain = tuple(row.cost), tuple(row.reward)
-    if not price or not gain then return nil, "INVALID_BUY_CONFIG" end
-    if price.itemId ~= BUY_ITEM then return nil, "INVALID_BUY_CONFIG" end
-    cost = cost + price.count
-    reward = reward + gain.count
+  local s, count = draft.actor.energy, request.count
+  if not integer(count) or count < 1 or count > s.maxBuyTimes - s.curBuyTimes then
+    return nil, "INVALID_BUY_TIMES"
   end
-  local currency = items.stack(draft.items, BUY_ITEM)
-  if not currency or (currency.count or 0) < cost then return nil, "ITEM_NOT_ENOUGH" end
-  local row, code = items.take(draft.items, items.uid(currency), cost)
-  if not row then return nil, code end
-  local grown, code = recharge(draft, items, reward, now, allocate)
-  if grown == nil then return nil, code end
-  state.curBuyTimes = bought + count
-  draft.actor.energy = state
-  return {timesType = 1, cntResources = {[ENERGY_ITEM] = reward}}
-end
-
-local function notify(shared, profile, items)
-  if not shared or not shared.push then return end
-  local row = items.stack(profile.items, ENERGY_ITEM)
-  shared.push("SyncItemsRsp", {items = row and {row} or {}, delItemUidLst = {}, syncKey = 1,
-    cliReq = false})
+  local cost, gain, offers = 0, 0, priceTable()
+  for i = s.curBuyTimes + 1, s.curBuyTimes + count do
+    local row = offers[i]
+    local price = row and row.cost and tuple(row.cost[1], BUY_ITEM)
+    local reward = row and row.reward and tuple(row.reward[1], ENERGY_ITEM)
+    if not price or not reward or cost > math.maxinteger - price or gain > math.maxinteger - reward then
+      return nil, "INVALID_BUY_CONFIG"
+    end
+    cost, gain = cost + price, gain + reward
+  end
+  local items = shared.items
+  if gain > overflow() - items.count(draft.items, ENERGY_ITEM) then return nil, "ENERGY_OVERFLOW" end
+  local paid, reason = award(draft, {item(BUY_ITEM, cost)}, gain, shared, allocate)
+  if not paid then return nil, reason end
+  s.curBuyTimes = s.curBuyTimes + count
+  -- The original response uses the times type as the key, not the item ID.
+  return {timesType=1, cntResources={[1]=s.curBuyTimes}}
 end
 
 function Energy.bind(replies, profile, write, json, shared)
-  local items = shared.items
-
-  -- A getter that also settles recovery: the transaction is what lets the
-  -- fresh count reach the item cache, so home and window cannot drift.
-  write("GetEnergyRecoverInfoReq", function(draft, request, session, allocate)
-    local info, detail = settle(draft, items, os.time(), allocate)
-    if not info then return nil, detail end
-    return info, nil, detail
-  end, function(saved, request, changed)
-    if changed then notify(shared, saved, items) end
-  end)
-
+  replies.GetEnergyRecoverInfoReq = function() return {info=info(profile, shared.items)} end
   write("ExchangeEnergyReq", function(draft, request, session, allocate)
-    return exchange(draft, request, items, os.time(), allocate)
-  end, function(saved)
-    notify(shared, saved, items)
+    return exchange(draft, request, shared, allocate)
   end)
-
   write("BuyCountResourceReq", function(draft, request, session, allocate)
-    return buy(draft, request, items, os.time(), allocate)
-  end, function(saved)
-    notify(shared, saved, items)
+    return buy(draft, request, shared, allocate)
   end)
-
-  return {
-    ENERGY_ITEM = ENERGY_ITEM,
-  }
 end
 
 Energy.ENERGY_ITEM = ENERGY_ITEM

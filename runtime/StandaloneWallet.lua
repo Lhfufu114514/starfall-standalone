@@ -1,103 +1,137 @@
--- Inventory writes (T03): the save-scoped item table served as protobuf
--- ItemInfo rows, shared with the energy module so both read the same balance.
---
--- Reads answer from the committed snapshot the caller passed in. Every write
--- runs inside the session transaction handed over as `write`, so a stale
--- request can never spend a balance it did not read.
+-- Cost checks and debits use exactly the same stack reservations. Explicit
+-- UIDs are reserved first, then the earliest expiring eligible copies.
 local Wallet = {}
 
 local function integer(value)
   return math.type(value) == "integer"
 end
 
-local function tupleOf(entry, items)
-  if type(entry) ~= "table" then return nil end
-  local kind = entry.tupleType or entry[1]
-  local itemId = entry.itemId or entry[2]
-  local count = entry.count or entry[3]
-  if kind ~= ProtoEnum.TUPLE_TYPE.ITEM then return nil end
-  if not integer(itemId) or itemId <= 0 or not integer(count) or count <= 0 then return nil end
-  return {tupleType = kind, itemId = itemId, count = count}
+-- Tuple lists are arrays, not maps. In particular, ipairs alone would skip
+-- everything after the first hole, potentially making a payment free.
+local function validList(list, grant, now)
+  if type(list) ~= "table" then return false end
+  local size = 0
+  for key, tuple in pairs(list) do
+    if not integer(key) or key < 1 or key > #list or type(tuple) ~= "table" then return false end
+    local uid, expiry = tuple.uid, tuple.expireStamp
+    if tuple.tupleType ~= ProtoEnum.TUPLE_TYPE.ITEM or not integer(tuple.itemId) or tuple.itemId < 1
+        or not integer(tuple.count) or tuple.count < 1 or tuple.itemUid ~= nil
+        or (uid ~= nil and (not integer(uid) or uid < 0 or (grant and uid ~= 0)))
+        or (expiry ~= nil and (not integer(expiry) or (expiry ~= 0 and (not grant or expiry <= now))))
+        or not TableData.GetConfig(tuple.itemId, "BaseItem", true) then return false end
+    size = size + 1
+  end
+  return size == #list
 end
 
-local function tuples(list)
-  local parsed = {}
-  for _, entry in ipairs(list or {}) do
-    local tuple = tupleOf(entry)
-    if not tuple then return nil end
-    parsed[#parsed + 1] = tuple
-  end
-  return parsed
-end
-
--- The original client keeps its own item cache and only merges what a
--- notification names, so every committed change is pushed back as the same
--- SyncItemsRsp the online server would send. Otherwise the home screen keeps
--- showing the balance it read at login.
-local function notify(shared, profile, items, itemIds)
-  if not shared or not shared.push then return end
-  local rows = {}
-  for _, itemId in ipairs(itemIds) do
-    local row = items.stack(profile.items, itemId)
-    if row then rows[#rows + 1] = row end
-  end
-  shared.push("SyncItemsRsp", {items = rows, delItemUidLst = {}, syncKey = 1, cliReq = false})
-end
-
-local function consume(draft, request, items)
-  local parsed = tuples(request.items)
-  if not parsed or #parsed == 0 then return nil, "INVALID_ITEM" end
-  for _, tuple in ipairs(parsed) do
-    local row = items.stack(draft.items, tuple.itemId)
-    if not row or (row.count or 0) < tuple.count then return nil, "ITEM_NOT_ENOUGH" end
-  end
-  for _, tuple in ipairs(parsed) do
-    local row = items.stack(draft.items, tuple.itemId)
-    row.count = row.count - tuple.count
-    if row.count == 0 then
-      for index, candidate in ipairs(draft.items) do
-        if candidate == row then table.remove(draft.items, index) break end
-      end
+local function reserve(rows, costs, items, now)
+  if not validList(costs, false, now) then return nil, "INVALID_ITEM" end
+  local explicit, generic = {}, {}
+  for _, tuple in ipairs(costs) do
+    local id, count = tuple.itemId, tuple.count
+    local uid = tuple.uid or 0
+    if uid ~= 0 then
+      local row = items.find(rows, uid)
+      if not row or row.itemId ~= id or not items.available(row, now) then return nil, "ITEM_NOT_EXIST" end
+      if row.count - (explicit[uid] or 0) < count then return nil, "ITEM_NOT_ENOUGH" end
+      explicit[uid] = (explicit[uid] or 0) + count
+    else
+      if math.maxinteger - (generic[id] or 0) < count then return nil, "ITEM_NOT_ENOUGH" end
+      generic[id] = (generic[id] or 0) + count
     end
   end
-  return {}
-end
-
-local function consumedIds(request)
-  local ids, seen = {}, {}
-  for _, entry in ipairs(request.items or {}) do
-    local tuple = tupleOf(entry)
-    if tuple and not seen[tuple.itemId] then
-      seen[tuple.itemId] = true
-      ids[#ids + 1] = tuple.itemId
+  local eligible = {}
+  for _, row in ipairs(rows) do
+    if generic[row.itemId] and items.available(row, now) then eligible[#eligible+1] = row end
+  end
+  table.sort(eligible, function(a, b)
+    local left, right = a.expireStamp or 0, b.expireStamp or 0
+    if left == right then return a.itemUid < b.itemUid end
+    return right == 0 or (left > 0 and left < right)
+  end)
+  for _, row in ipairs(eligible) do
+    local id, uid = row.itemId, row.itemUid
+    local reserved = explicit[uid] or 0
+    local amount = math.min(row.count - reserved, generic[id])
+    if amount > 0 then
+      generic[id] = generic[id] - amount
+      explicit[uid] = reserved + amount
     end
   end
-  return ids
+  for _, left in pairs(generic) do if left ~= 0 then return nil, "ITEM_NOT_ENOUGH" end end
+  return explicit
+end
+
+function Wallet.check(profile, costs, shared)
+  if type(costs) ~= "table" or #costs == 0 then return false end
+  return reserve(profile.items, costs, shared.items, shared.clock:now()) ~= nil
+end
+
+-- Internal API only. Run inside a single session transaction, derive grants
+-- from trusted business rules and propagate any failure to the caller.
+function Wallet.apply(draft, costs, grants, shared, allocate, now)
+  local items, rows = shared.items, draft.items
+  now = now or shared.clock:now()
+  local plan, code = reserve(rows, costs, items, now)
+  if not plan then return nil, code end
+  if not validList(grants, true, now) or (#costs == 0 and #grants == 0) then return nil, "INVALID_ITEM" end
+
+  -- Work on a private list and copy only rows we might change. A late
+  -- overflow or allocation failure must leave even the caller's draft intact.
+  local touched = {}
+  -- Preserve [] even after depleting the last row or returning no costs.
+  local function list() return setmetatable({}, getmetatable(rows)) end
+  local staged, spent, granted = list(), list(), list()
+  for _, grant in ipairs(grants) do touched[grant.itemId] = true end
+  for i, row in ipairs(rows) do
+    local amount = plan[row.itemUid]
+    if amount or touched[row.itemId] then
+      local copy = {}
+      for k, v in pairs(row) do copy[k] = v end
+      staged[i] = copy
+    else
+      staged[i] = row
+    end
+    if amount then
+      spent[#spent+1] = {uid=row.itemUid, itemId=row.itemId, count=amount}
+    end
+  end
+  for _, debit in ipairs(spent) do
+    local row, reason = items.take(staged, debit.uid, debit.count)
+    if not row then return nil, reason end
+  end
+  local function newUid()
+    local uid = allocate and allocate()
+    if uid and not items.find(rows, uid) then return uid end
+  end
+  for i, grant in ipairs(grants) do
+    local cap = shared.limits and shared.limits[grant.itemId]
+    local limit = cap and cap()
+    if cap and not integer(limit) then return nil, "INVALID_ITEM" end
+    local row, reason = items.grant(staged, grant.itemId, grant.count, draft.actor.uin, newUid, grant.expireStamp, limit)
+    if not row then return nil, reason end
+    granted[i] = {uid=row.itemUid, itemId=row.itemId, count=grant.count, expireStamp=row.expireStamp}
+  end
+  draft.items = staged
+  return {spent=spent, granted=granted}
 end
 
 function Wallet.bind(replies, profile, write, json, shared)
-  local items = shared.items
-
+  replies.GetItemsReq = function()
+    return {items=profile.items, syncKey=shared.syncKey or 1}
+  end
   replies.CheckItemEnoughReq = function(request)
-    local parsed = tuples(request.items)
-    if not parsed then return {enough = false} end
-    for _, tuple in ipairs(parsed) do
-      if items.count(profile.items, tuple.itemId) < tuple.count then return {enough = false} end
-    end
-    return {enough = true}
+    return {enough = Wallet.check(profile, request.items, shared)}
   end
-
-  -- A full re-sync request from the original client: answer with the current
-  -- rows so a notification that arrived out of order cannot leave it stale.
   replies.SyncItemsReq = function(request)
-    return {items = profile.items, delItemUidLst = {}, syncKey = 1, cliReq = true,
-      lastSyncKey = request ~= nil and request.syncKey or 0}
+    local delta = shared.items.delta(ActorData.GetItems(), profile.items)
+    return {items=profile.items, delItemUidLst=delta and delta.delItemUidLst or {},
+      syncKey=shared.syncKey or 1, cliReq=true, lastSyncKey=request.syncKey or 0}
   end
-
   write("ConsumeItemReq", function(draft, request)
-    return consume(draft, request, items)
-  end, function(saved, request)
-    notify(shared, saved, items, consumedIds(request or {}))
+    local result, code = Wallet.apply(draft, request.items, {}, shared)
+    if not result then return nil, code end
+    return {}
   end)
 end
 

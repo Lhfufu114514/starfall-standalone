@@ -66,4 +66,9 @@ assert(not Items.valid({items = {row(1, 21000003, 0)}}, json), "zero count")
 assert(not Items.valid({items = {row(1, 21000003, 1, -1)}}, json), "negative expiry")
 assert(Items.valid({items = {row(1, 21000003, 1)}}, json), "valid row")
 
+local copies = {row(10, 21110004, 2)}
+assert(Items.grant(copies,21110004,1,10001,nextUid,1800000000))
+assert(#copies==2 and copies[1].count==2 and copies[2].expireStamp==1800000000)
+assert(not Items.grant(copies,21110004,math.maxinteger,10001,nextUid))
+assert(copies[1].count==2)
 print("ITEMS_OK")

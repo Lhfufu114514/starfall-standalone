@@ -124,7 +124,7 @@ if ($LASTEXITCODE) { throw 'resource preparation failed' }
 Get-FileHash -Algorithm SHA256 '.local/inputs/mumu-official-2.0.0-build23.apk'
 ```
 
-准备工具对照固定身份校验主底包清单和 schema 3 资源清单，逐项验证两侧文件、冻结输入及原目录映射。工具从两边真实文件重建官方 APK，通过整包 SHA-256 校验后才原子发布缓存，同时从冻结资源生成 43 份回归使用的原版 Lua／配置参考。复用正确底包缓存前仍会校验两侧输入。
+准备工具对照固定身份校验主底包清单和 schema 3 资源清单，逐项验证两侧文件、冻结输入及原目录映射。工具从两边真实文件重建官方 APK，通过整包 SHA-256 校验后才原子发布缓存，同时从冻结资源生成 55 份回归使用的原版 Lua／配置参考。复用正确底包缓存前仍会校验两侧输入。若清理过 `.local/inputs` 或 `.local/reference`，同步子模块后重新运行本节命令即可恢复。
 
 | 结果 | 位置 |
 | --- | --- |
@@ -318,6 +318,8 @@ git remote -v
 | --- | --- |
 | `runtime/StandaloneBootstrap.lua` | 本地账号、原界面消费者及请求处理的主要运行逻辑 |
 | `runtime/PackedStore.lua`、`runtime/StandaloneJson.lua` | 存档、持久化与数据编码 |
+| `runtime/StandaloneWallet.lua`、`runtime/StandaloneItems.lua` | [统一扣发、物品实例和原版缓存同步](wallet-energy.md) |
+| `runtime/StandaloneClock.lua`、`runtime/StandaloneEnergy.lua` | 本地时钟、理性恢复和购买，也可作为接入钱包的示例 |
 | `config/local-seed.json` | 新账号初始状态；已有存档不会靠改 seed 自动重置 |
 | `tools/compose_packed_runtime.py`、`tools/build_packed.py` | 正式运行层组合及打包入口 |
 | `tests/` | Python、Lua、原版消费者、资源及打包回归 |
@@ -329,6 +331,8 @@ git remote -v
 每个功能 PR 都写清入口、原版行为依据、共享状态和受影响界面，并验证成功、失败、中断及重启后的结果。例如抽卡功能的完成链应覆盖：
 
 **抽卡结果 → 卡牌归属写入 → 成员页出现角色卡 → 详情可见 → 退出重进仍保留**。
+
+凡是消耗物品或发放堆叠物的玩法，在当前档的同一笔事务里调用 `shared.wallet.apply`。以招募为例，扣券或扣欧泊、发放物品、成员入队前的持有记录、保底和抽取结果都要一起保存。任一步失败都返回错误。同一操作重试时读取回执，不能重新扣费或随机。接入示例及失败用例见[钱包接入说明](wallet-energy.md#给接入新玩法的开发者)。
 
 还应验证扣费或请求失败时状态保持一致、重复操作的行为，以及返回／主页导航。单个接口返回成功只完成了链中的一环。界面改动附可复现的实点轨迹或截图，说明与原版配置、消费者或视频片段的对应关系。
 

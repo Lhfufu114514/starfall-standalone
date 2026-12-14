@@ -28,7 +28,7 @@
     "runtimeAsset": "assets/standalone.lua",
     "runtimeAssetOffset": 128,
     "alignment": "Android ZIP alignment extra 0xd935 with 128-byte alignment, verified after zipalign and APK signing.",
-    "runtimeComposition": ["StandaloneJson", "PackedStore", "StandaloneBootstrap", "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView", "StandaloneMembers", "StandaloneTeams", "config/local-seed.json"],
+    "runtimeComposition": ["StandaloneJson", "PackedStore", "StandaloneItems", "StandaloneWallet", "StandaloneEnergy", "StandaloneClock", "StandaloneBootstrap", "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView", "StandaloneMembers", "StandaloneTeams", "config/local-seed.json"],
     "sourceApkPath": "Unity Application.dataPath",
     "loader": "Read only 128 plus the exact runtime size from the APK, discard the prefix and execute the Lua chunk."
   },
@@ -59,6 +59,13 @@
   "diagnostics": "StarfallStandalone/diagnostics/lua.log",
   "identity": {"uin": 10001, "openId": "standalone-local", "name": "单机玩家", "initialAccountLevel": 3},
   "navigationStart": "Direct home entry uses the maximum original level requirement of JUMP_HOME, JUMP_DETAIL and JUMP_BACK. Existing lower-level local profiles are upgraded through compare-and-save while preserving identity, creation time, experience, cards, items and stage progress. This does not grant tutorial rewards or mark stages complete.",
-  "scope": "Save selection, local accounts and slot management, original home, member list, details, focus and read markers, ordinary team presets, and explicit main-story formation reads and saves. Battle start, rewards, progression and special formations remain unavailable.",
+  "wallet": {
+    "batch": "Wallet.apply runs within the active slot transaction. Reserve existing costs, validate grants and limits, then publish the whole item batch with the business result. Never accept client-supplied rewards.",
+    "seed": "New slots only. BaseFixed[70010001] supplies 20 item stacks and four members. Existing slots never receive these grants again.",
+    "allocator": "Validate the previous card counter before reserving all existing item UIDs. Publish the raised floor on the next successful commit.",
+    "energy": "Item 21000004 holds the balance. actor.energy keeps recovery stamps, purchase limits and the latest purchase day. The local purchase day begins at 05:00 UTC+8.",
+    "sync": "After commit send the changed and removed item UIDs to the original SyncItemsRsp handler before the business reply."
+  },
+  "scope": "Local accounts, multiple slots, original home and member navigation, regular team presets, explicit main-story formations, wallet costs and energy recovery, exchange and purchase. Battle start, rewards, progression and special formations remain unavailable.",
   "previousExperimentContract": "docs/research/native-host-contract-v1.json"
 }

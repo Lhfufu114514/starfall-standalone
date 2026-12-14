@@ -25,7 +25,7 @@ local ok, failure = xpcall(function()
   require("LoginService")
   local json = localModule("StandaloneJson")
   local store = localModule("StandaloneStore").new(root, json)
-  localModule("StandaloneBootstrap").install(store, trace, nil, localModule("StandaloneWallet"))
+  localModule("StandaloneBootstrap").install(store, trace)
 end, debug.traceback)
 if not ok then
   trace("entry-error " .. tostring(failure))

@@ -46,24 +46,33 @@ function Items.stack(items, itemId)
   return nil
 end
 
-function Items.count(items, itemId)
+function Items.available(row, now)
+  local expiry = row.expireStamp or row[5] or 0
+  return expiry == 0 or expiry > now
+end
+
+function Items.count(items, itemId, now)
   local total = 0
   for _, row in ipairs(items) do
-    if Items.id(row) == itemId then total = total + (row.count or row[3] or 0) end
+    if Items.id(row) == itemId and (not now or Items.available(row, now)) then
+      total = total + (row.count or row[3] or 0)
+    end
   end
   return total
 end
 
-function Items.grant(items, itemId, count, uin, allocate, expireStamp)
-  if not positive(itemId) or not integer(count) or count < 0 then return nil, "INVALID_ITEM" end
-  if count == 0 then return Items.stack(items, itemId) end
-  local row = Items.stack(items, itemId)
+function Items.grant(items, itemId, count, uin, allocate, expireStamp, limit)
+  if not positive(itemId) or not positive(count) then return nil, "INVALID_ITEM" end
+  if expireStamp ~= nil and (not integer(expireStamp) or expireStamp < 0) then return nil, "INVALID_ITEM" end
+  if limit == nil then limit = math.maxinteger end
+  if not positive(limit) or Items.count(items, itemId) > limit - count then return nil, "ITEM_OVERFLOW" end
+  local row = (not expireStamp or expireStamp == 0) and Items.stack(items, itemId)
   if row then
     row.count = (row.count or row[3] or 0) + count
     return row
   end
   local uid = allocate and allocate() or nil
-  if not positive(uid) then return nil, "ITEM_UID_EXHAUSTED" end
+  if not positive(uid) or Items.find(items, uid) then return nil, "ITEM_UID_EXHAUSTED" end
   row = {itemUid = uid, uin = uin, itemId = itemId, count = count, expireStamp = expireStamp or 0}
   items[#items + 1] = row
   return row
@@ -88,9 +97,26 @@ function Items.take(items, uid, count)
   return nil, "ITEM_NOT_EXIST"
 end
 
+-- ActorData.UpdateItem merges by instance UID. Include deletions and all
+-- changed stacks, including expiring copies and the currency paid.
+function Items.delta(previous, current)
+  local old, rows, removed = {}, {}, {}
+  for _, row in ipairs(previous) do old[row.itemUid] = row end
+  for _, row in ipairs(current) do
+    local before = old[row.itemUid]
+    if not before or row.itemId ~= before.itemId or row.count ~= before.count
+        or (row.expireStamp or 0) ~= (before.expireStamp or 0) then rows[#rows+1] = row end
+    old[row.itemUid] = nil
+  end
+  for uid in pairs(old) do removed[#removed+1] = uid end
+  table.sort(removed)
+  if #rows == 0 and #removed == 0 then return nil end
+  return {items=rows, delItemUidLst=removed}
+end
+
 function Items.valid(profile, json)
   if not json.isArray(profile.items) then return false end
-  local seen = {}
+  local seen, totals = {}, {}
   for _, row in ipairs(profile.items) do
     if not json.isObject(row) then return false end
     local uid, id = Items.uid(row), Items.id(row)
@@ -98,6 +124,9 @@ function Items.valid(profile, json)
     local count = row.count or row[3]
     local expire = row.expireStamp or row[5] or 0
     if not integer(count) or count < 1 or not integer(expire) or expire < 0 then return false end
+    if row.uin ~= nil and profile.actor and row.uin ~= profile.actor.uin then return false end
+    if (totals[id] or 0) > math.maxinteger - count then return false end
+    totals[id] = (totals[id] or 0) + count
     seen[uid] = true
   end
   return true

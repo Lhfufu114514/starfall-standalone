@@ -50,7 +50,7 @@ local function hasNewerHeader(json, bytes)
   end
 end
 
-local function highestUid(profile)
+local function highestCardUid(profile)
   local highest = 0
   if type(profile.cards) == "table" then
     for _, card in ipairs(profile.cards) do
@@ -59,8 +59,11 @@ local function highestUid(profile)
       end
     end
   end
-  -- Item stacks share the same uid space as cards, so a seeded wallet must lift
-  -- the allocator above its highest stack or the first grant collides.
+  return highest
+end
+
+local function highestUid(profile)
+  local highest = highestCardUid(profile)
   if type(profile.items) == "table" then
     for _, item in ipairs(profile.items) do
       if type(item) == "table" then
@@ -119,8 +122,7 @@ local function decodeSnapshot(json, content, validateProfile, migrateLegacy)
       if not migrated or valid ~= true then return nil, "STORAGE_MIGRATION_FAILED" end
     end
     ledger = newLedger()
-    ledger.lastUid = highestUid(profile)
-  elseif not validLedger(json, ledger, envelope.revision) or ledger.lastUid < highestUid(profile) then
+  elseif not validLedger(json, ledger, envelope.revision) or ledger.lastUid < highestCardUid(profile) then
     return nil
   end
   profile._store = nil
@@ -128,6 +130,9 @@ local function decodeSnapshot(json, content, validateProfile, migrateLegacy)
     local checked, valid = pcall(validateProfile, profile, json)
     if not checked or valid ~= true then return nil end
   end
+  -- Older ledgers only tracked cards. Reserve any existing item IDs in
+  -- memory before allocation and publish the new floor on the next commit.
+  ledger.lastUid = math.max(ledger.lastUid, highestUid(profile))
   return {revision = envelope.revision, session = envelope.session, profile = profile,
     slotName = ledger.slotName, lastPlayed = ledger.lastPlayed}, nil, ledger
 end
@@ -330,7 +335,27 @@ function PackedStore.new(root, json, seed, makeDirectory, validateProfile, migra
     return commit(current.revision + 1, current.session, profile, ledger, previousMain, "INVALID_PROFILE")
   end)
 
-  store.beginSession = serialized(function(expectedRevision, playedAt)
+  -- Both login settlement and ordinary transactions receive a private draft.
+  -- Neither can suspend a writer, or commit after an exhausted allocation.
+  local function mutate(profile, ledger, apply)
+    local exhausted = false
+    local function allocate()
+      if ledger.lastUid == math.maxinteger then
+        exhausted = true
+        error("uid exhausted")
+      end
+      ledger.lastUid = ledger.lastUid + 1
+      return ledger.lastUid
+    end
+    local worker = coroutine.create(apply)
+    local done, result, reason = coroutine.resume(worker, profile, allocate)
+    if exhausted then return nil, "COUNTER_EXHAUSTED" end
+    if not done or coroutine.status(worker) ~= "dead" then return nil, "OPERATION_FAILED" end
+    if result == nil then return nil, type(reason) == "string" and reason or "OPERATION_REJECTED" end
+    return result
+  end
+
+  store.beginSession = serialized(function(expectedRevision, playedAt, prepare)
     local current, failure, previousMain, ledger = readCurrent()
     if not current then return nil, failure end
     if expectedRevision ~= nil and (not isCounter(expectedRevision) or current.revision ~= expectedRevision) then
@@ -338,6 +363,10 @@ function PackedStore.new(root, json, seed, makeDirectory, validateProfile, migra
     end
     if current.revision == math.maxinteger or current.session == math.maxinteger then
       return nil, "COUNTER_EXHAUSTED"
+    end
+    if prepare then
+      local ok, reason = mutate(current.profile, ledger, prepare)
+      if not ok then return nil, reason end
     end
     if isCounter(playedAt) then ledger.lastPlayed = playedAt end
     return commit(current.revision + 1, current.session + 1, current.profile, ledger, previousMain, "STORAGE_INVALID_PROFILE")
@@ -380,22 +409,8 @@ function PackedStore.new(root, json, seed, makeDirectory, validateProfile, migra
       ledger.lastAction = ledger.lastAction + 1
       key = "local:" .. ledger.lastAction
     end
-    local exhausted = false
-    local function allocate()
-      if ledger.lastUid == math.maxinteger then
-        exhausted = true
-        error("uid exhausted")
-      end
-      ledger.lastUid = ledger.lastUid + 1
-      return ledger.lastUid
-    end
-    -- The freshly decoded profile is a private draft. Yielding would leave a
-    -- suspended writer, so run the callback once and require completion.
-    local worker = coroutine.create(apply)
-    local done, result, reason = coroutine.resume(worker, current.profile, allocate)
-    if exhausted then return nil, "COUNTER_EXHAUSTED" end
-    if not done or coroutine.status(worker) ~= "dead" then return nil, "OPERATION_FAILED" end
-    if result == nil then return nil, type(reason) == "string" and reason or "OPERATION_REJECTED" end
+    local result, reason = mutate(current.profile, ledger, apply)
+    if result == nil then return nil, reason end
     local encoded, reply = pcall(copyObject, json, result)
     if not encoded or not reply then return nil, "INVALID_RESULT" end
     local entry = {key = key, revision = current.revision + 1, params = request, result = reply}

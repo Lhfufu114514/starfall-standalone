@@ -14,7 +14,7 @@ from .host_lua import translate as _host_lua
 # These original consumers and tables are exercised by tests/lua/runtime_test.lua.
 LUA_CONSUMERS = """
 ActorData ActorMgr ActorService AdventureData AdventureService CardData CardMgr CardService
-Class CurrencyReturnWindow DailySupplyData DailySupplyService
+Class CurrencyReturnWindow DailySupplyData DailySupplyService EnergyService
 EnterClampUtil ErrorCode GlobalConst Handler LoginData LoginMgr LoginService LoginWindow MsgWaiter
 MusicPlaybackData MusicPlaybackService Net TeamData TeamService FormationData FormationService BattleService
 PlotPlayData PlotPlayService Proto Protoc SealService SignData SignService StoryMgr StoryService TableData
@@ -23,7 +23,7 @@ LUA_CONFIG_BUNDLE = "Bundles/904ee34c766c4bfeb496b9ebe55a1571.bundle"
 LUA_CONFIG_SHA256 = "5a0d472218c939ad3aae2b5698112a11ae0e614ec63ce00629a3db98db001aad"
 LUA_TABLES = """
 BaseAttribute BaseCard BaseCardGradeUp BaseCardLevelUp BaseCardLevelUpCost BaseCardQualityUp
-BaseFashion BaseFeature BaseSkillLevelUp BaseFixed BaseMap BasePlayerLevelUp BaseStage
+BaseFashion BaseFeature BaseSkillLevelUp BaseFixed BaseMap BasePlayerLevelUp BaseStage BaseItem BaseBuyTime
 """.split()
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PART_NAME = re.compile(r"part-[0-9]{5,}\.bin")

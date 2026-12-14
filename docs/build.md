@@ -46,7 +46,7 @@ python -m tools.prepare_resources
 | 固定资源清单 | `resources/game/inventory.json`，schema 3，只列资源侧文件，共 20,815 项 / 4,141,645,155 字节，SHA-256 `8d54314f153d7ab2a4164b4db3cb1c73a2183727db5c480ec8de7618d066e689` |
 | 冻结增量 | `resources/game/frozen`，版本 `134405862109014364`（`A162.D415.O170.V6`），7,528 个散文件 |
 | 还原的官方底包 | `.local/inputs/mumu-official-2.0.0-build23.apk`，1,703,386,193 字节，SHA-256 `ab9a6977a701aa6e7c4bef8777d47f0dde18910cfff21d8bc88c73908cdeb7ad` |
-| 测试参考 | `.local/reference`，从两份固定原版 bundle 提取 43 个 Lua 消费者与配置，并转换为标准 Lua 5.4 可读的格式以执行宿主回归 |
+| 测试参考 | `.local/reference`，从两份固定原版 bundle 提取 55 个 Lua 消费者与配置，并转换为标准 Lua 5.4 可读的格式以执行宿主回归 |
 
 `tools.prepare_resources` 根据主仓库的固定身份校验主底包清单和资源清单。资源清单的 `officialApk` 也记录主清单的大小和 SHA-256。底包文件按逻辑路径绑定到唯一来源，`apk/assets/` 和 `bundles/` 从资源侧读，其余从主侧读。工具验证两边的文件集合、逐项散列、冻结清单、原 `PlayerAssets` 路径映射及容器布局，从真实文件生成原压缩流与完整官方 APK。原包整包校验通过后才原子发布缓存。已有缓存命中前也先验证固定输入，任一侧缺失、损坏、错放或多出文件均会报错。未签名构建的对照身份与实测范围见[底包分仓验收](base-program-migration-acceptance.md)。
 

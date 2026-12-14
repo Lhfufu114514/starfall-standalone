@@ -473,7 +473,174 @@ elseif case == "last-initial-reply" then
 end
 
 local loginWindow = originalRequire("LoginWindow")
-if case == "packed-roster" or case == "packed-roster-restart" then
+if case == "packed-wallet" or case == "packed-wallet-restart" then
+  -- Exercise the actual service, config tables, response envelopes and item cache.
+  local first = case == "packed-wallet"
+  local now = 1797000000 + (first and 0 or 90000)
+  os.time = function() return now end
+  EnergyData = {}
+  windows.EnergyWindow = {name="EnergyWindow"}
+  WindowMsgEnum.EnergyWindow = {UPDATE_TIME=4,BUY_ENERGY=2,USE_ENERGY=3}
+  originalRequire("EnergyService")
+  local path = bridgePath .. "profile.json"
+  local function state() return Json.decode(read(path)).profile end
+  local function count(id) return ActorData.GetItemCount(id) end
+  local function query(expected, bought)
+    EnergyService.GetEnergyRecoverInfoReq()
+    drain()
+    assert(EnergyData.info, "missing GetEnergyRecoverInfoRsp.info")
+    assert(EnergyData.info.curEnergy==expected and EnergyData.info.energyRecoverLimit==90)
+    assert(EnergyData.info.maxBuyTimes==8 and EnergyData.info.curBuyTimes==bought)
+    assert(count(21000004)==expected and #waiter.waitMsgTable==0 and not waiting)
+  end
+  loginWindow.OnShowAnimationEnd()
+  if first then
+    menu.create("QA")
+    local doc = Json.decode(read(path))
+    local p = doc.profile
+    local expected = {}
+    for tuple in TableData.GetConfig(70010001, "BaseFixed").array_value:gmatch("[^|]+") do
+      expected[tuple] = true
+    end
+    for _, item in ipairs(p.items) do
+      local tuple = "1:"..item.itemId..":"..item.count
+      assert(expected[tuple],tuple)
+      expected[tuple] = nil
+    end
+    for _, card in ipairs(p.cards) do
+      local tuple = "2:"..card.cardId..":1"
+      assert(expected[tuple],tuple)
+      expected[tuple] = nil
+    end
+    assert(next(expected)==nil)
+    local energy = require("StandaloneEnergy")
+    for i, value in ipairs({30,120,30,60,120,300}) do assert(energy.rateOf(21110000+i)==value) end
+    assert(not energy.rateOf(21000024))
+    -- Legacy ledger counted cards only. Items already exist above lastUid.
+    p._store.lastUid = 4
+    for _, row in ipairs(p.items) do if row.itemId==21000004 then row.count=20 end end
+    p.items[#p.items+1] = {itemId=21110004,itemUid=501,uin=10001,count=1,expireStamp=now+7200}
+    p.actor.energy={nextRecoverStamp=now-361}
+    write(path, Json.encode(doc))
+  else
+    menu.click("slot-1")
+  end
+  menu.choose()
+  drain()
+  assert(ActorMgr.necessaryInfoSuccess and beginHome==1, "old slot did not load")
+  assert(state()._store.lastUid>=501)
+  if first then
+    assert(count(21000004)==22, "offline ticks must be visible at home")
+    local before = read(path)
+    query(22,0)
+    query(22,0)
+    assert(before==read(path), "opening the window repeatedly must not grow receipts")
+    menu.attach()
+    menu.click("manage-saves")
+    menu.click("rename")
+    menu.get("label-input").text="Medicine"
+    menu.click("confirm")
+    menu.click("close")
+    local deliveries = {}
+    function UIMgr:SendWindowMessage(window, event)
+      if window=="EnergyWindow" then
+        deliveries[event]={count(21000004),count(21000001),count(21110004)}
+      end
+    end
+    EnergyService.ExchangeEnergyReq({[501]=1})
+    drain()
+    assert(deliveries[3] and deliveries[3][1]==82 and deliveries[3][3]==0)
+    assert(not ActorData.GetItemInfoByUid(501))
+    assert(state()._store.slotName=="Medicine")
+    now=now+359
+    for callback in pairs(activeUpdates) do
+      if callback~=LoginMgr.HeartBeatCheckLoop then callback() end
+    end
+    drain()
+    assert(count(21000004)==83, "idle recovery must reach the original item cache")
+    query(83,0)
+    local purchaseSequence = Net.msgSequence
+    EnergyService.BuyCountResourceReq(1)
+    drain()
+    assert(deliveries[2] and deliveries[2][1]==183 and deliveries[2][2]==1440)
+    assert(EnergyData.info.curBuyTimes==1, "buy response must index timesType")
+    query(183,1)
+    local balance = read(path)
+    Net.Send("BuyCountResourceReq",{timesType=1,count=1},nil,nil,purchaseSequence,true)
+    drain()
+    assert(read(path)==balance and count(21000001)==1440 and count(21000004)==183)
+    local exact = {{tupleType=1,itemId=21000001,count=1440}}
+    local enough
+    Net.Send("CheckItemEnoughReq",{items=exact},function(r) enough = r.enough end)
+    drain()
+    assert(enough==true)
+    local invalid = {{tupleType=1,itemId=21000001,count=800},{tupleType=1,itemId=21000001,count=800}}
+    enough = nil
+    Net.Send("CheckItemEnoughReq",{items=invalid},function(r) enough = r.enough end)
+    drain()
+    assert(enough==false, "item preflight must resolve its callback for a combined shortfall")
+    Net.Send("ConsumeItemReq",{items=invalid})
+    drain()
+    assert(read(path)==balance and count(21000001)==1440)
+    Net.Send("ConsumeItemReq",{items={{tupleType=1,itemId=21000003,count=5000}}})
+    drain()
+    assert(count(21000003)==0 and count(21000001)==1440)
+    ActorService.SyncItemsReq()
+    drain()
+    assert(count(21000003)==0 and count(21000001)==1440 and count(21110004)==0)
+    menu.click("manage-saves")
+    menu.create("Fresh")
+    menu.choose()
+    menu.click("confirm")
+    loginWindow.OnShowAnimationEnd()
+    drain()
+    assert(#ActorData.GetItems()==20 and #ActorData.GetCardList()==4)
+    query(80,0)
+    assert(count(21000001)==1500 and count(21000003)==5000)
+  else
+    if state()._store.slotName~="Medicine" then error("wrong save") end
+    query(183,0)
+    assert(count(21000001)==1440 and count(21000003)==0 and count(21110004)==0)
+    EnergyService.BuyCountResourceReq(1)
+    drain()
+    assert(count(21000001)==1380)
+    now=now-90000
+    query(283,1)
+    local switchedDay, clockRefresh = false, false
+    local isOpen = UIMgr.IsWindowOpen
+    UIMgr.IsWindowOpen = function(self, name)
+      if name=="EnergyWindow" then return true end
+      return isOpen(self, name)
+    end
+    function UIMgr:SendWindowMessage(window, event)
+      if window=="EnergyWindow" then
+        if event==WindowMsgEnum.EnergyWindow.UPDATE_TIME then clockRefresh=true end
+        if event==WindowMsgEnum.Common.E_MSG_ITEM_CHANGE then switchedDay=true end
+      end
+    end
+    now=now+3*86400
+    for callback in pairs(activeUpdates) do
+      if callback~=LoginMgr.HeartBeatCheckLoop then callback() end
+    end
+    drain()
+    assert(clockRefresh and switchedDay and EnergyData.info.curBuyTimes==0)
+    assert(count(21000004)==283 and count(21000001)==1380)
+    -- Queue two different requests before either is delivered. Both would
+    -- independently pass against the old balance. Only the first can commit.
+    local revision = Json.decode(read(path)).revision
+    EnergyService.BuyCountResourceReq(1)
+    Net.Send("ConsumeItemReq",{items={{tupleType=1,itemId=21000001,count=1380}}})
+    drain()
+    assert(Json.decode(read(path)).revision==revision+1)
+    assert(count(21000001)==1320 and count(21000004)==383)
+    query(383,1)
+    ActorService.SyncItemsReq()
+    drain()
+    assert(count(21000001)==1320 and count(21000004)==383)
+  end
+  local log = read(bridgePath .. "diagnostics/lua.log")
+  assert(not log:find("dispatch-error") and not log:find("push-") and not log:find("encode-error"),log)
+elseif case == "packed-roster" or case == "packed-roster-restart" then
   local first = case == "packed-roster"
   for _, name in ipairs({"TeamData", "TeamService", "FormationData", "FormationService", "BattleService"}) do
     originalRequire(name)

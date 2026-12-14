@@ -87,10 +87,10 @@ function Slots.new(factory)
   end
 
   -- Bind once per login. Even re-entering the same slot retires old callbacks.
-  function slots:beginSession(expectedRevision, playedAt)
+  function slots:beginSession(expectedRevision, playedAt, prepare)
     if not selected then return nil, "SESSION_CLOSED" end
     local store = selected
-    local first, failure = store:beginSession(expectedRevision, playedAt)
+    local first, failure = store:beginSession(expectedRevision, playedAt, prepare)
     if not first then return nil, failure end
     local session, id = {}, first.session
     self.session, revision = session, first.revision

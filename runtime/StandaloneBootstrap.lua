@@ -186,10 +186,15 @@ function Bootstrap.bind(replies, snapshot, json, modules, shared)
       if not context.session or not integer(context.sequence, 0) then return nil, "SESSION_CLOSED" end
       local key = table.concat({name, snapshot.session, context.sequence}, ":")
       local saved, reason = context.session:transact(key, request, function(draft, allocate)
-        return apply(draft, request, context.session, allocate)
+        local result, code = apply(draft, request, context.session, allocate)
+        if result and shared then
+          local settled, failure = shared.energy.settle(draft, shared, allocate)
+          if not settled then return nil, failure end
+        end
+        return result, code
       end)
       if not saved then return nil, reason end
-      return saved.receipt.result, nil, after and function() after(saved.profile, request) end
+      return saved.receipt.result, nil, after and function() after(saved.profile, request) end, saved
     end
   end
   for _, module in ipairs(modules) do module.bind(replies, snapshot.profile, write, json, shared) end
@@ -198,11 +203,21 @@ end
 function Bootstrap.install(store, trace, menu, json, modules, shared)
   local net, pb = require("Net"), require("pb")
   if net.standalone then return end
+  -- Build 23 names both sides CheckItemEnoughReq in the generated lookup
+  -- tables. Restore the schema's response name for the offline dispatcher.
+  if shared and rawget(Proto.MsgNameByID, 1307) == "CheckItemEnoughReq"
+      and rawget(Proto.MsgNameByID, 101307) == "CheckItemEnoughReq" then
+    Proto.MsgIdByName.CheckItemEnoughReq = 1307
+    Proto.MsgIdByName.CheckItemEnoughRsp = 101307
+    Proto.MsgNameByID[101307] = "CheckItemEnoughRsp"
+    Proto.MsgName.CheckItemEnoughRsp = "CheckItemEnoughRsp"
+  end
   local loginWindow = require("LoginWindow")
   local waiter = require("MsgWaiter")
   local codes = ProtoEnum.RET_CODE
   local replies, generation, starting, skipAutoLogin = nil, 0, false, false
   local loginWorker, retryGeneration, pendingSlot, projectedRevision
+  local tick, due, purchaseDay
 
   local function warn(reason)
     trace(reason)
@@ -210,6 +225,8 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
   end
 
   local function discardAttempt()
+    if tick then UpdateManager.RemoveUpdateHandler(tick) end
+    due, purchaseDay = nil, nil
     generation = generation + 1
     replies, projectedRevision, starting = nil, nil, false
     retryGeneration = nil
@@ -261,6 +278,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
       if starting then abortStartup(reason) else warn(reason) end
     elseif ready then
       starting = false
+      if tick then UpdateManager.AddUpdateHandler(tick) end
       trace("home-initialized")
     end
   end
@@ -281,13 +299,11 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
   -- commit that only changes the save would stay invisible until relogin.
   local function push(name, payload)
     local current = generation
-    local responseName = rawget(Proto.MsgNameByID, (rawget(Proto.MsgIdByName, name) or 0) + 100000)
-    if responseName ~= name then
+    local responseId = rawget(Proto.MsgIdByName, name)
+    if not responseId or rawget(Proto.MsgNameByID, responseId) ~= name then
       trace("push-unknown " .. tostring(name))
       return
     end
-    local responseId = Proto.MsgIdByName[name] + 100000
-    if current ~= generation then return end
     local ok, envelope = pcall(function()
       local body = pb.encode(name, payload)
       assert(type(body) == "string", "protobuf push encoding failed")
@@ -303,13 +319,65 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     net.msgSequence = net.msgSequence + 1
     dispatch(responseId, name, envelope, current)
   end
-  if shared then shared.push = push end
-
   local function project(snapshot, cards, fashions)
     if not cards then cards, fashions = makeCards(snapshot.profile) end
     replies = buildReplies(snapshot.profile, cards, fashions)
     if modules then Bootstrap.bind(replies, snapshot, json, modules, shared) end
+    if shared then
+      due = shared.energy.deadline(snapshot.profile, shared.clock)
+      purchaseDay = snapshot.profile.actor.energy.buyDay
+    end
     projectedRevision = snapshot.revision
+  end
+
+  local function prepare(draft, allocate)
+    return shared.energy.settle(draft, shared, allocate)
+  end
+
+  -- The original purchase and exchange handlers read ActorData immediately.
+  -- Send the committed item changes before delivering either success response.
+  local function publish(saved)
+    project(saved)
+    local change = shared.items.delta(ActorData.GetItems(), saved.profile.items)
+    if change then
+      change.cliReq = false
+      change.lastSyncKey = ActorData.GetItemSyncKey()
+      shared.syncKey = saved.revision
+      change.syncKey = shared.syncKey
+      push("SyncItemsRsp", change)
+    end
+  end
+
+  local function advance(session)
+    local now = shared.clock:now()
+    if not due or now < due then return true end
+    local oldDay = purchaseDay
+    local saved, reason = session:transact(nil, {kind="recovery", deadline=due}, prepare)
+    if not saved then return nil, reason end
+    publish(saved)
+    if session:isCurrent() and EnergyData and EnergyData.info and WinResConfig.EnergyWindow
+        and UIMgr:IsWindowOpen(WinResConfig.EnergyWindow.name) then
+      push("GetEnergyRecoverInfoRsp", replies.GetEnergyRecoverInfoReq())
+      -- UPDATE_TIME only redraws timers. Redraw today's purchase counter
+      -- after a day change even when a full balance produced no item delta.
+      if oldDay ~= purchaseDay then
+        UIMgr:SendWindowMessage(WinResConfig.EnergyWindow.name, WindowMsgEnum.Common.E_MSG_ITEM_CHANGE)
+      end
+    end
+    return true
+  end
+
+  if shared then
+    local lastCheck
+    tick = function()
+      if starting or not due or not menu.slots.session then return end
+      local now = shared.clock:now()
+      if now == lastCheck then return end
+      lastCheck = now
+      if now < due then return end
+      local ok, saved, failure = pcall(advance, menu.slots.session)
+      if not ok or not saved then trace("recovery-error " .. tostring(failure or saved)) end
+    end
   end
 
   local storageMessages = {
@@ -330,6 +398,9 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     INVALID_TIMES_TYPE = "购买类型不支持",
     INVALID_BUY_TIMES = "购买次数超出范围",
     INVALID_BUY_CONFIG = "购买配置缺失",
+    ITEM_UID_EXHAUSTED = "物品编号已达上限",
+    ITEM_OVERFLOW = "物品数量超出上限",
+    ENERGY_OVERFLOW = "补充后将超出理性存储上限",
   }
 
   local function localSend(name, request, onResponse, onError, sequence, resend)
@@ -357,7 +428,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
         refuse(name, responseId, sequence, codes.RC_NO_MSG_HANDLER, "当前版本未实现此功能", onError)
         return
       end
-      local ok, envelope, rejection, after = pcall(function()
+      local ok, envelope, rejection, after, committed = pcall(function()
         -- Resolve at delivery time. An earlier request in this queue may have
         -- committed after both requests were registered with MsgWaiter.
         if session and projectedRevision ~= session:revision() then
@@ -365,7 +436,12 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
           if not latest then return nil, reason end
           project(latest)
         end
-        local result, reason, complete = replies[name](request or {}, {
+        if shared and not starting then
+          local settled, reason = advance(session)
+          if not settled then return nil, reason end
+          if not active() then return nil, "SESSION_CLOSED" end
+        end
+        local result, reason, complete, saved = replies[name](request or {}, {
           session = session, sequence = sequence, resend = resend,
         })
         if result == nil then return nil, reason end
@@ -374,7 +450,7 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
         local packet = pb.encode("Msg", {head = {cmd = responseId, sequence = sequence,
           retCode = codes.RC_OK, resend = resend}, body = body})
         assert(type(packet) == "string", "protobuf envelope encoding failed")
-        return packet, nil, complete
+        return packet, nil, complete, saved
       end)
       if not active() then return end
       if ok and not envelope then
@@ -393,6 +469,12 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
         end
         return
       end
+      if shared and committed and not pcall(publish, committed) then
+        trace("refresh-error " .. name)
+        refuse(name, responseId, sequence, codes.RC_INTERNAL_DATA_ERROR, "存档已提交，请重新进入刷新", onError)
+        return
+      end
+      if not active() then return end
       dispatch(responseId, responseName, envelope, current)
       if after and active() and not pcall(after) then trace("refresh-error " .. name) end
     end)
@@ -454,7 +536,8 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     end
     local previousRevision = snapshot.revision
     if menu then
-      snapshot, failure = menu.slots:beginSession(previousRevision, os.time())
+      if shared then shared.syncKey = 1 end
+      snapshot, failure = menu.slots:beginSession(previousRevision, os.time(), shared and prepare)
     else
       snapshot, failure = store:beginSession(previousRevision)
     end

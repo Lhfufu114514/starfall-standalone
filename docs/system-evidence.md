@@ -13,7 +13,8 @@
 | APK、资源与离线启动 | 目录化固定输入、准备／组合／重打包流程已接入；历史验收包含隔离 MuMu 断网首启与冷启 | 不能据此认定任何新玩法已接通；完整包构建不等于玩法可用 |
 | 本地账号与导航 | UID10001、Lv3 跳教程起点；原主页、初始成员／详情、返回／主页／快捷菜单有设备证据 | 改名／资料编辑／完整设置、新手全流程与渐进解锁未完成 |
 | 存档 | 各档独立的主档与备份、版本保护、迁移、事务及回执，见 [T01 接入说明](profile-transactions.md)和[多档管理](save-manager.md) | 后续玩法的界面同步及导入导出仍需各自接入 |
-| 成员与属性 | 一名初始 Lv1 角色，按原配置派生技能、属性和默认衣装。关注和已读跟随存档 | 新成员的正常来源、成长、徽章、刻印、完整衣装和图鉴仍待联验 |
+| 成员与属性 | 四名初始 Lv1 角色，按原配置派生技能、属性和默认衣装。关注和已读跟随存档 | 新成员的正常来源、成长、徽章、刻印、完整衣装和图鉴仍待联验 |
+| 钱包与理性 | 已接入[扣发与增量、恢复、兑换和欧泊购买](wallet-energy.md) | 复杂礼包、战斗扣返、时段补给与商店仍待接入 |
 | 原协议接线 | 已接入成员关注、已读、编队保存和改名、主线备战读写，见[对应消费者及验收](members-teams.md) | 部分请求仍返回初始空数据，任务、招募和邮件等尚未完成 |
 | 战斗与各场景 | 隔离档可进入主线备战，通过原版编队筛选并调整站位 | 开战、结算、奖励、主线推进和专用阵容仍待接入 |
 
@@ -24,8 +25,8 @@
 正式链由[运行合同](../config/runtime-contract.json)和[生产组合器](../tools/compose_packed_runtime.py)确定：原入口／Unity／xasset → 原登录脚本槽中的本地加载器 → 包内 `standalone.lua` → `StandaloneJson + PackedStore + StandaloneBootstrap + local-seed`。
 
 - [PackedStore](../runtime/PackedStore.lua)把 envelope `schema/revision/session/profile` 保存在 Unity persistentDataPath 的 `StarfallStandalone/profile.json` 与 `profile.backup.json`。
-- [种子](../config/local-seed.json)中业务 `profile.schema=1`，已有 `actor/settings/cards/items/badges/teams/storyList/scenes`。`items/badges/teams/storyList` 初始为空；初始主线 50000101／50110101 开放但未通关，初始角色为 `cardUid=1/cardId=10000101`。
-- [Bootstrap](../runtime/StandaloneBootstrap.lua)在登录时构造响应闭包和角色投影。当前道具／卡／徽章 `syncKey=1`；运行中单独改文件不会自动更新原 ActorData、CardMgr、打开中的页面或这些响应闭包。
+- [种子](../config/local-seed.json)保留 `profile.schema=1`。新档按 `BaseFixed[70010001]` 初始化 20 条物品和四名成员。`badges/teams/storyList` 初始为空，初始主线 50000101／50110101 开放但未通关。
+- [Bootstrap](../runtime/StandaloneBootstrap.lua) 在登录时构造响应和角色投影。物品 `syncKey` 登录时为 1，增量推送使用原缓存键及本次提交修订号。原版物品缓存先接收新增、修改和删除，再接收购买或兑换响应。
 - 角色等级、品质、关注、已读与编队等事实随档保存。图鉴领奖和装备穿戴仍有初始常量或空值。
 - T01 在同一个 PackedStore 模块中串行提交，覆盖同步回调与重入。跨进程写入和突然断电后的持久性不在保证范围内。
 - T01 在选择主档和备份前检查两份文件的版本。遇到更高版本时停止登录，保留原件。此前发布的旧 APK 没有这项保护。
