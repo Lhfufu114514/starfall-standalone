@@ -28,7 +28,7 @@
     "runtimeAsset": "assets/standalone.lua",
     "runtimeAssetOffset": 128,
     "alignment": "Android ZIP alignment extra 0xd935 with 128-byte alignment, verified after zipalign and APK signing.",
-    "runtimeComposition": ["StandaloneJson", "PackedStore", "StandaloneBootstrap", "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView", "config/local-seed.json"],
+    "runtimeComposition": ["StandaloneJson", "PackedStore", "StandaloneBootstrap", "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView", "StandaloneMembers", "StandaloneTeams", "config/local-seed.json"],
     "sourceApkPath": "Unity Application.dataPath",
     "loader": "Read only 128 plus the exact runtime size from the APK, discard the prefix and execute the Lua chunk."
   },
@@ -52,12 +52,13 @@
     "transact": "One synchronous writer per PackedStore module. Check operation identity and revision, validate a private draft and commit it together with the receipt. A retry of a known key with matching params returns its result and latest snapshot without writing. A nil key creates a fresh local action.",
     "receipt": "Read by key. With no key read the latest local action. Querying a receipt never seeds or modifies files.",
     "beginSession": "Check the login snapshot revision before incrementing session and revision in one commit.",
+    "requestSession": "Packed handlers receive context.session for the selected login. read() returns an isolated snapshot. transact(key, params, apply) uses the revision advanced by successful current-slot renames and commits. Check the live session, revision and non-recovered main before replay or write. Close invalidates the handle, deferred delivery and timeout retries. Rebuild read replies on the first request after a revision change.",
     "scope": "One active slot per Lua runtime. No interprocess lock, guarantee against sudden power loss, or recovery of operations newer than the surviving backup.",
     "integers": "Preserve signed 64-bit identity and counters without floating-point conversion."
   },
   "diagnostics": "StarfallStandalone/diagnostics/lua.log",
   "identity": {"uin": 10001, "openId": "standalone-local", "name": "单机玩家", "initialAccountLevel": 3},
   "navigationStart": "Direct home entry uses the maximum original level requirement of JUMP_HOME, JUMP_DETAIL and JUMP_BACK. Existing lower-level local profiles are upgraded through compare-and-save while preserving identity, creation time, experience, cards, items and stage progress. This does not grant tutorial rewards or mark stages complete.",
-  "scope": "Save selection, local accounts and slot management, original home, member list and initial character detail. Later game systems return explicit unimplemented responses until separately completed and verified.",
+  "scope": "Save selection, local accounts and slot management, original home, member list, details, focus and read markers, ordinary team presets, and explicit main-story formation reads and saves. Battle start, rewards, progression and special formations remain unavailable.",
   "previousExperimentContract": "docs/research/native-host-contract-v1.json"
 }

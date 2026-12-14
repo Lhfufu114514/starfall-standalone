@@ -16,18 +16,6 @@ local function validCard(card, seen)
   return true
 end
 
--- The wallet reads these rows on every item operation, so a malformed stack has
--- to stop the login instead of surfacing as a silent overflow later.
-local function validItem(item, seen)
-  if type(item) ~= "table" or not integer(item.itemUid, 1) or seen[item.itemUid]
-      or not integer(item.itemId, 1) or item.itemId > 2147483647
-      or not integer(item.count, 1) or not integer(item.expireStamp, 0)
-      or item.expireStamp > 4294967295 then return false end
-  if item.uin ~= nil and not integer(item.uin, 1) then return false end
-  seen[item.itemUid] = true
-  return true
-end
-
 local function validProfile(profile, json)
   if math.type(profile.schema) ~= "integer" or profile.schema ~= 1
       or type(profile.actor) ~= "table" or type(profile.settings) ~= "string" then
@@ -46,25 +34,9 @@ local function validProfile(profile, json)
     for _, card in ipairs(profile.cards) do
       if not validCard(card, seen) then return false end
     end
-    local seenItems = {}
-    for _, item in ipairs(profile.items) do
-      if not validItem(item, seenItems) then return false end
-    end
     for _, scene in ipairs(profile.scenes) do
       if not json.isObject(scene) or not integer(scene.sceneType, 1)
           or not integer(scene.currentStage, 0) or not integer(scene.currentChapter, 0) then return false end
-    end
-  end
-  -- Energy state is optional so profiles written before T22 still load, but a
-  -- present state must be well formed or the save is rejected instead of
-  -- feeding the client negative or fractional numbers.
-  if actor.energy ~= nil then
-    local energy = actor.energy
-    if type(energy) ~= "table" then return false end
-    if json and not json.isObject(energy) then return false end
-    for _, field in ipairs({"curEnergy", "energyRecoverLimit", "curBuyTimes", "maxBuyTimes",
-        "nextRecoverStamp", "recoverDoneStamp"}) do
-      if not integer(energy[field], 0) then return false end
     end
   end
   return math.type(actor.uin) == "integer" and actor.uin == 10001 and actor.openId == "standalone-local"
@@ -117,7 +89,7 @@ local function makeCards(profile)
       level = initial.level, grade = initial.grade, quality = initial.quality, exp = initial.exp,
       fashionId = face, ownFashionIds = {[face] = profile.actor.createStamp},
       gradeUpSkills = {}, wearBadgeUids = {}, badgeSuitIds = {}, badgeAttributes = {}, badgeId2Levels = {},
-      focus = false, handBookReward = false,
+      focus = initial.focus == true, handBookReward = false,
     }
     card.skill2Level = CardData.GetCardSkillFromConfig(card.cardId, card.quality, card.grade)
     card.attributes = CardData.CalculatorCardAttr(card, {})
@@ -133,43 +105,8 @@ local function makeCards(profile)
   return cards, fashions
 end
 
--- Sorted, named cost rows: the same request must encode to the same string so
--- a resent consume hits its stored receipt instead of paying twice.
-local function costParams(list)
-  local rows = {}
-  for _, cost in ipairs(list or {}) do
-    if type(cost) == "table" then
-      rows[#rows + 1] = {itemId = cost.itemId or cost[2] or 0, count = cost.count or cost[3] or 0}
-    end
-  end
-  table.sort(rows, function(left, right)
-    if left.itemId ~= right.itemId then return left.itemId < right.itemId end
-    return left.count < right.count
-  end)
-  return rows
-end
-
--- Keeps the table identity captured by the reply closures while adopting the
--- committed draft, so every later read sees the transaction result.
-local function adopt(target, source)
-  for key in pairs(target) do
-    if source[key] == nil then target[key] = nil end
-  end
-  for key, value in pairs(source) do target[key] = value end
-end
-
-local function buildReplies(profile, cards, fashions, ops)
+local function buildReplies(profile, cards, fashions)
   local actor = profile.actor
-  -- T22: one energy model per session, capped by the same level table the
-  -- original client reads (BasePlayerLevelUp.max_energy).
-  local function openEnergy(model, owner)
-    if ops == nil then return nil, "READ_ONLY" end
-    model = model or ops.energy
-    if not model or not ops.energyConfig then return nil, "READ_ONLY" end
-    local config, failure = ops.energyConfig(owner or actor)
-    if not config then return nil, failure or "ENERGY_INVALID_CONFIG" end
-    return model.new(owner or actor, config, os.time)
-  end
   local replies = {
     EnterGameReq = function()
       return {actorExist = true, actor = actor, sysStamp = os.time(), svrVersion = clientVersion,
@@ -177,67 +114,6 @@ local function buildReplies(profile, cards, fashions, ops)
     end,
     GetActorInfoReq = function() return {actor = actor} end,
     GetItemsReq = function() return {items = profile.items, syncKey = 1} end,
-    -- Answers the client-side affordability check without touching the wallet.
-    CheckItemEnoughReq = function(request)
-      if not (ops and ops.wallet) then return nil, "READ_ONLY" end
-      local wallet, failure = ops.wallet.new(profile.items, nil)
-      if not wallet then return nil, failure end
-      return {enough = wallet:enough(request.items or {})}
-    end,
-    -- The only consumer of the wallet so far, and the reference path for the
-    -- later shop, gacha and energy operations: validate, deduct, commit, and
-    -- answer with an empty body exactly like the original server does.
-    ConsumeItemReq = function(request, context)
-      if not (ops and ops.wallet and ops.transact) then return nil, "READ_ONLY" end
-      local wanted = costParams(request.items)
-      local saved, failure = ops.transact(ops.key("consume", context), {items = wanted},
-        function(draft, allocate)
-          local wallet, reason = ops.wallet.new(draft.items, allocate)
-          if not wallet then return nil, reason end
-          local paid, refused = wallet:deduct(wanted)
-          if not paid then return nil, refused end
-          local written, why = wallet:commit(draft, actor.uin)
-          if not written then return nil, why end
-          return {items = paid}
-        end)
-      if not saved then return nil, failure end
-      adopt(profile, saved.profile)
-      return {}
-    end,
-    -- T22: the answer is the wrapper message, not the bare info record.
-    GetEnergyRecoverInfoReq = function()
-      local model, failure = openEnergy()
-      if not model then return nil, failure end
-      model:ensure(os.time())
-      return {info = model:state(os.time())}
-    end,
-    -- T22: ExchangeEnergyReq names item uids, so the wallet turns them into
-    -- item ids and the configured rate turns them into energy in the same
-    -- transaction; a refused wallet leaves the energy untouched.
-    ExchangeEnergyReq = function(request, context)
-      if not (ops and ops.energy and ops.wallet and ops.transact) then return nil, "READ_ONLY" end
-      local entries = {}
-      for uid, count in pairs(request.items or {}) do
-        entries[#entries + 1] = {itemUid = tonumber(uid) or uid, count = count}
-      end
-      if #entries == 0 then return {} end
-      table.sort(entries, function(left, right) return tostring(left.itemUid) < tostring(right.itemUid) end)
-      local saved, failure = ops.transact(ops.key("exchange-energy", context), {items = entries},
-        function(draft, allocate)
-          local wallet, reason = ops.wallet.new(draft.items, allocate)
-          if not wallet then return nil, reason end
-          local model, modelFailure = openEnergy(ops.energy, draft.actor)
-          if not model then return nil, modelFailure end
-          local done, refused = model:recharge(entries, wallet)
-          if not done then return nil, refused end
-          local written, why = wallet:commit(draft, draft.actor.uin)
-          if not written then return nil, why end
-          return {energy = model:state(os.time())}
-        end)
-      if not saved then return nil, failure end
-      adopt(profile, saved.profile)
-      return {}
-    end,
     GetAllCardsReq = function() return {cardList = cards, syncKey = 1} end,
     GetAllBadgesReq = function() return {badges = profile.badges, syncKey = 1} end,
     GetCardAllTeamReq = function() return {teams = profile.teams} end,
@@ -302,90 +178,31 @@ local function buildReplies(profile, cards, fashions, ops)
   return replies
 end
 
-function Bootstrap.install(store, trace, menu, Wallet, Energy)
+-- Rebind reads to the latest snapshot. Writes always inspect the fresh draft,
+-- including when two requests were queued before the first one committed.
+function Bootstrap.bind(replies, snapshot, json, modules, shared)
+  local function write(name, apply, after)
+    replies[name] = function(request, context)
+      if not context.session or not integer(context.sequence, 0) then return nil, "SESSION_CLOSED" end
+      local key = table.concat({name, snapshot.session, context.sequence}, ":")
+      local saved, reason = context.session:transact(key, request, function(draft, allocate)
+        return apply(draft, request, context.session, allocate)
+      end)
+      if not saved then return nil, reason end
+      return saved.receipt.result, nil, after and function() after(saved.profile, request) end
+    end
+  end
+  for _, module in ipairs(modules) do module.bind(replies, snapshot.profile, write, json, shared) end
+end
+
+function Bootstrap.install(store, trace, menu, json, modules, shared)
   local net, pb = require("Net"), require("pb")
   if net.standalone then return end
   local loginWindow = require("LoginWindow")
   local waiter = require("MsgWaiter")
   local codes = ProtoEnum.RET_CODE
   local replies, generation, starting, skipAutoLogin = nil, 0, false, false
-  local loginWorker, retryGeneration, pendingSlot
-  local revision, sessionId
-
-  -- Wallet refusals speak the original return codes, so the client's own
-  -- "not enough" toast keeps working instead of showing a generic failure.
-  local walletFailures = {
-    ITEM_NOT_ENOUGH = "RC_ITEM_NOT_ENOUGH",
-    ITEM_OVERFLOW = "RC_ITEM_COUNT_MAX",
-    UID_EXHAUSTED = "RC_ID_EXHAUSTED",
-    INVALID_ITEMS = "RC_INTERNAL_DATA_ERROR",
-    DUPLICATE_ITEM_UID = "RC_INTERNAL_DATA_ERROR",
-    INVALID_ITEM = "RC_PARAM_ERROR",
-    INVALID_ITEM_ID = "RC_PARAM_ERROR",
-    INVALID_ITEM_UID = "RC_PARAM_ERROR",
-    INVALID_ITEM_COUNT = "RC_PARAM_ERROR",
-    INVALID_ITEM_EXPIRY = "RC_PARAM_ERROR",
-    INVALID_ITEM_UIN = "RC_PARAM_ERROR",
-    READ_ONLY = "RC_INTERNAL_DATA_ERROR",
-    ENERGY_NOT_ENOUGH = "RC_ITEM_NOT_ENOUGH",
-    ENERGY_ALREADY_FULL = "RC_ITEM_COUNT_MAX",
-    ENERGY_INVALID_COUNT = "RC_PARAM_ERROR",
-    ENERGY_INVALID_CONFIG = "RC_INTERNAL_DATA_ERROR",
-    ENERGY_BUY_UNAVAILABLE = "RC_INTERNAL_DATA_ERROR",
-    ENERGY_BUY_LIMIT = "RC_PARAM_ERROR",
-    ENERGY_CHARGE_FAILED = "RC_INTERNAL_DATA_ERROR",
-    ENERGY_EXCHANGE_UNAVAILABLE = "RC_PARAM_ERROR",
-  }
-  local walletMessages = {
-    ITEM_NOT_ENOUGH = "物品数量不足",
-    ITEM_OVERFLOW = "物品数量已达上限",
-    UID_EXHAUSTED = "存档计数已达上限",
-    ENERGY_NOT_ENOUGH = "体力不足",
-    ENERGY_ALREADY_FULL = "体力已满",
-    ENERGY_INVALID_COUNT = "体力数值不合法",
-    ENERGY_INVALID_CONFIG = "本地体力配置不可用",
-    ENERGY_BUY_UNAVAILABLE = "本地体力购买暂不可用",
-    ENERGY_BUY_LIMIT = "体力购买次数已达上限",
-    ENERGY_EXCHANGE_UNAVAILABLE = "该物品不能兑换体力",
-  }
-
-  -- T22 configuration. The cap is read from the level table the original
-  -- client itself consults; the cadence and the exchange rate are not in any
-  -- table the packed resources expose, so they are explicit constants here and
-  -- every number below is reported as a placeholder in the PR until the source
-  -- table is located.
-  local ENERGY_INTERVAL = 360
-  local ENERGY_EXCHANGE = { [21000024] = 60 }
-
-  local function energyConfig(actor)
-    local cap = 240
-    local ok, row = pcall(function()
-      return TableData ~= nil and TableData.GetConfig(actor.level, "BasePlayerLevelUp", true)
-    end)
-    if ok and type(row) == "table" and type(row.max_energy) == "number" and row.max_energy > 0 then
-      cap = row.max_energy
-    end
-    return { max = cap, interval = ENERGY_INTERVAL, amount = 1, exchange = ENERGY_EXCHANGE }
-  end
-
-  local function walletRefusal(failure)
-    return codes[walletFailures[failure] or "RC_INTERNAL_DATA_ERROR"] or codes.RC_INTERNAL_DATA_ERROR,
-      walletMessages[failure] or "本地物品数据不可用"
-  end
-
-  -- A stable key per logical operation: the same resent request maps to the
-  -- same receipt, a fresh request to a new one.
-  local function operationKey(kind, context)
-    return kind .. ":" .. tostring(sessionId or 0) .. ":" .. tostring(context and context.sequence or 0)
-  end
-
-  local function transact(key, params, apply)
-    if not store then return nil, "STORAGE_ERROR" end
-    local saved, failure = store:transact(revision, key, params, apply)
-    if not saved then return nil, failure end
-    revision = saved.revision
-    return saved
-  end
+  local loginWorker, retryGeneration, pendingSlot, projectedRevision
 
   local function warn(reason)
     trace(reason)
@@ -394,7 +211,7 @@ function Bootstrap.install(store, trace, menu, Wallet, Energy)
 
   local function discardAttempt()
     generation = generation + 1
-    replies, starting = nil, false
+    replies, projectedRevision, starting = nil, nil, false
     retryGeneration = nil
     net.isConnect = false
     if menu then
@@ -459,7 +276,68 @@ function Bootstrap.install(store, trace, menu, Wallet, Energy)
     if onError then onError(code) end
   end
 
+  -- Unsolicited responses (item sync after a commit) travel the same dispatcher
+  -- the online server's replies use. The client keeps its own item cache, so a
+  -- commit that only changes the save would stay invisible until relogin.
+  local function push(name, payload)
+    local current = generation
+    local responseName = rawget(Proto.MsgNameByID, (rawget(Proto.MsgIdByName, name) or 0) + 100000)
+    if responseName ~= name then
+      trace("push-unknown " .. tostring(name))
+      return
+    end
+    local responseId = Proto.MsgIdByName[name] + 100000
+    if current ~= generation then return end
+    local ok, envelope = pcall(function()
+      local body = pb.encode(name, payload)
+      assert(type(body) == "string", "protobuf push encoding failed")
+      local packet = pb.encode("Msg", {head = {cmd = responseId, sequence = net.msgSequence,
+        retCode = codes.RC_OK, resend = false}, body = body})
+      assert(type(packet) == "string", "protobuf envelope encoding failed")
+      return packet
+    end)
+    if not ok then
+      trace("push-encode-error " .. tostring(name))
+      return
+    end
+    net.msgSequence = net.msgSequence + 1
+    dispatch(responseId, name, envelope, current)
+  end
+  if shared then shared.push = push end
+
+  local function project(snapshot, cards, fashions)
+    if not cards then cards, fashions = makeCards(snapshot.profile) end
+    replies = buildReplies(snapshot.profile, cards, fashions)
+    if modules then Bootstrap.bind(replies, snapshot, json, modules, shared) end
+    projectedRevision = snapshot.revision
+  end
+
+  local storageMessages = {
+    STORAGE_NEWER_VERSION = "存档版本较高，请更新应用",
+    STORAGE_MIGRATION_FAILED = "存档升级失败，已保留原件",
+    STORAGE_INVALID_PROFILE = "存档和备份不可用，已保留原件",
+    STORAGE_ERROR = "存档读写失败，请检查可用空间",
+    REVISION_CONFLICT = "存档已更新，请重新进入",
+    COUNTER_EXHAUSTED = "存档计数已达上限，无法保存",
+    INVALID_MEMBER = "请检查当前存档的成员和已解锁内容",
+    INVALID_TEAM = "请检查编队名称和成员",
+    INVALID_FORMATION = "请检查当前关卡的站位、队长和总攻顺序",
+    INVALID_ITEM = "物品不可用",
+    ITEM_NOT_EXIST = "物品不存在",
+    ITEM_NOT_ENOUGH = "物品数量不足",
+    ENERGY_EXCHANGE_UNAVAILABLE = "该物品不能兑换理性",
+    INVALID_ENERGY_EXCHANGE = "兑换数量不正确",
+    INVALID_TIMES_TYPE = "购买类型不支持",
+    INVALID_BUY_TIMES = "购买次数超出范围",
+    INVALID_BUY_CONFIG = "购买配置缺失",
+  }
+
   local function localSend(name, request, onResponse, onError, sequence, resend)
+    local current = generation
+    local session = menu and menu.slots.session
+    local function active()
+      return current == generation and (not menu or session == menu.slots.session)
+    end
     local command = rawget(Proto.MsgIdByName, name)
     local responseName = command and rawget(Proto.MsgNameByID, command + 100000)
     local responseId = responseName and command + 100000
@@ -469,37 +347,43 @@ function Bootstrap.install(store, trace, menu, Wallet, Energy)
     end
     if responseName and name ~= "HeartBeatReq" and name ~= "ClientAbnormalReportReq" then
       MsgWaiter(responseName, name, function()
+        if not active() then return end
         localSend(name, request, onResponse, onError, sequence, true)
       end, sequence, onResponse, onError)
     end
-    local current = generation
     LeanTween.delayedCall(0.001, function()
-      if current ~= generation then return end
-      local handler = responseName and replies and replies[name]
-      if not handler then
+      if not active() then return end
+      if not (responseName and replies and replies[name]) then
         refuse(name, responseId, sequence, codes.RC_NO_MSG_HANDLER, "当前版本未实现此功能", onError)
         return
       end
-      -- A handler answers with a response table, or with nil plus a failure so
-      -- a refused wallet operation keeps its original return code.
-      local handled, response, failure = pcall(function()
-        return handler(request or {}, {sequence = sequence, resend = resend})
-      end)
-      if handled and response == nil then
-        local code, message = walletRefusal(failure)
-        trace("refused " .. tostring(name) .. " " .. tostring(failure))
-        refuse(name, responseId, sequence, code, message, onError)
-        return
-      end
-      local ok, envelope = pcall(function()
-        assert(handled, response)
-        local body = pb.encode(responseName, response)
+      local ok, envelope, rejection, after = pcall(function()
+        -- Resolve at delivery time. An earlier request in this queue may have
+        -- committed after both requests were registered with MsgWaiter.
+        if session and projectedRevision ~= session:revision() then
+          local latest, reason = session:read()
+          if not latest then return nil, reason end
+          project(latest)
+        end
+        local result, reason, complete = replies[name](request or {}, {
+          session = session, sequence = sequence, resend = resend,
+        })
+        if result == nil then return nil, reason end
+        local body = pb.encode(responseName, result)
         assert(type(body) == "string", "protobuf response encoding failed")
         local packet = pb.encode("Msg", {head = {cmd = responseId, sequence = sequence,
           retCode = codes.RC_OK, resend = resend}, body = body})
         assert(type(packet) == "string", "protobuf envelope encoding failed")
-        return packet
+        return packet, nil, complete
       end)
+      if not active() then return end
+      if ok and not envelope then
+        trace("request-rejected " .. name .. " " .. tostring(rejection))
+        local message = storageMessages[rejection] or "操作未完成，请重试"
+        if starting then abortStartup(message)
+        else refuse(name, responseId, sequence, codes.RC_INTERNAL_DATA_ERROR, message, onError) end
+        return
+      end
       if not ok then
         trace("encode-error " .. responseName)
         if starting then
@@ -510,17 +394,9 @@ function Bootstrap.install(store, trace, menu, Wallet, Energy)
         return
       end
       dispatch(responseId, responseName, envelope, current)
+      if after and active() and not pcall(after) then trace("refresh-error " .. name) end
     end)
   end
-
-  local storageMessages = {
-    STORAGE_NEWER_VERSION = "存档版本较高，请更新应用",
-    STORAGE_MIGRATION_FAILED = "存档升级失败，已保留原件",
-    STORAGE_INVALID_PROFILE = "存档和备份不可用，已保留原件",
-    STORAGE_ERROR = "存档读写失败，请检查可用空间",
-    REVISION_CONFLICT = "存档已更新，请重新进入",
-    COUNTER_EXHAUSTED = "存档计数已达上限，无法保存",
-  }
 
   local function failLogin(reason)
     skipAutoLogin = true
@@ -577,16 +453,17 @@ function Bootstrap.install(store, trace, menu, Wallet, Energy)
       if snapshot.revision ~= expectedRevision + 1 then return failLogin("REVISION_CONFLICT") end
     end
     local previousRevision = snapshot.revision
-    snapshot, failure = store:beginSession(previousRevision, menu and os.time() or nil)
+    if menu then
+      snapshot, failure = menu.slots:beginSession(previousRevision, os.time())
+    else
+      snapshot, failure = store:beginSession(previousRevision)
+    end
     if current ~= generation then return end
     if not snapshot then return failLogin(failure) end
     if snapshot.revision ~= previousRevision + 1 then return failLogin("REVISION_CONFLICT") end
     if not validProfile(snapshot.profile) then return failLogin("INVALID_PROFILE") end
     if recovered then trace("storage-recovered") end
-    revision, sessionId = snapshot.revision, snapshot.session
-    replies = buildReplies(snapshot.profile, cards, fashions,
-      {wallet = Wallet, transact = transact, key = operationKey,
-        energy = Energy, energyConfig = energyConfig})
+    project(snapshot, cards, fashions)
     starting = true
     net.reconnectEnable = true
     trace("local-session " .. tostring(snapshot.session) .. (menu and (" slot=" .. menu.slots.active) or ""))

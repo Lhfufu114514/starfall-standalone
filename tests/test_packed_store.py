@@ -66,7 +66,8 @@ def test_committed_result_survives_lost_reply_and_process_restart(store_root):
 
 @pytest.mark.parametrize("case", (
     "slot-empty", "slot-distinct", "slot-recycle", "slot-recover", "slot-fault",
-    "slot-menu", "slot-read-error",
+    "slot-menu", "slot-read-error", "slot-session", "slot-session-close", "slot-session-fault",
+    "slot-session-recovery", "members", "teams", "formation",
 ))
 def test_multiple_slots(case, store_root):
     for index in range(2, 9):

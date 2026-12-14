@@ -473,7 +473,118 @@ elseif case == "last-initial-reply" then
 end
 
 local loginWindow = originalRequire("LoginWindow")
-if case == "packed-slots" then
+if case == "packed-roster" or case == "packed-roster-restart" then
+  local first = case == "packed-roster"
+  for _, name in ipairs({"TeamData", "TeamService", "FormationData", "FormationService", "BattleService"}) do
+    originalRequire(name)
+  end
+  for _, name in ipairs({"TeamWindow", "TeamRenameWindow", "TeamEditWindow"}) do windows[name] = {name=name} end
+  WindowMsgEnum.Team = {TEAM_UPDATE=1, RENAME=2}
+  FormationMgr = {GetPrepareSceneType=function() return ProtoEnum.SCENE_TYPE.PREPARE_STORE_COMMON end}
+  loginWindow.OnShowAnimationEnd()
+  if first then menu.create("Roster") end
+  menu.choose()
+  drain()
+  local card = assert(CardData.GetCardDataById(10000101))
+  local main = bridgePath .. "profile.json"
+  local scene = ProtoEnum.SCENE_TYPE.MAIN_LINE
+  assert(TeamData.GetTeamCardLimitNum()==20 and TeamData.maxTeamIndex==8)
+  assert(TableData.GetConfig(originalFeatures.FORMATION_TIPS, "BaseFeature").stageId==50110106)
+  if first then
+    assert(not card.focus and not TeamData.GetTeamInfoById(1))
+    menu.attach()
+    menu.click("manage-saves")
+    menu.click("rename")
+    menu.get("label-input").text = "New name"
+    menu.click("confirm")
+    menu.click("close")
+    CardService.SetCardFocusReq(card.cardId, true, function() card.focus = not card.focus end)
+    CardMgr.SaveEventNewReq({card.cardId}, {card.fashionId})
+    TeamService.SetCardTeamReq(1, {card.cardId}, "one")
+    TeamService.ChangeCardTeamNameReq(1, "party")
+    drain()
+    assert(Json.decode(read(main)).profile._store.slotName=="New name")
+    local last = read(main)
+    local failed = false
+    Net.Send("SetCardTeamReq",{teamId=1,name="party",cardIds={card.cardUid}},nil,function() failed=true end)
+    drain()
+    assert(failed and read(main)==last)
+    FormationService.GetStagePrepareInfoReq(scene, 50110102)
+    drain()
+    assert(not FormationData.GetStagePrepareInfo(scene, 50110102))
+    BattleService.SaveStagePrepareInfoReq(scene, {[card.cardUid]=103}, {}, card.cardId,
+      {{job=CardData.GetBaseConfig(card.cardId).type, cardList={card.cardUid}}})
+    drain()
+  end
+  assert(card.focus and CardMgr.CheckClicked(card.cardId, card.fashionId))
+  assert(TeamData.GetTeamNameById(1)=="party" and TeamData.IsCardInTeam(card.cardId,1))
+  FormationService.GetStagePrepareInfoReq(scene, 50110108)
+  drain()
+  local info = assert(FormationData.GetStagePrepareInfo(scene, 50110108))
+  assert(info.cardUid2Pos[card.cardUid]==103 and info.leaderCardId==card.cardId)
+  assert(info.burstOrderSetting[1].cardList[1]==card.cardUid)
+  assert(not waiting and #waiter.waitMsgTable==0)
+  local log = read(bridgePath .. "diagnostics/lua.log")
+  assert(not log:find("dispatch-error") and not log:find("refresh-error"),log)
+elseif case == "packed-session-read" then
+  loginWindow.OnShowAnimationEnd()
+  menu.create("Original")
+  menu.choose()
+  drain()
+  menu.attach()
+  menu.click("manage-saves")
+  menu.click("rename")
+  menu.get("label-input").text = "Renamed"
+  menu.click("confirm")
+  menu.click("close")
+  local main = bridgePath .. "profile.json"
+  local before = Json.decode(read(main))
+  assert(before.profile._store.slotName == "Renamed")
+  local scene = ProtoEnum.SCENE_TYPE.MAIN_LINE
+  assert(AdventureData.GetSceneData(scene).currentStage == 50110101)
+  local ok, failed = 0, 0
+  local function success() ok = ok + 1 end
+  local function failure(code)
+    assert(code and code == ProtoEnum.RET_CODE.RC_INTERNAL_DATA_ERROR)
+    failed = failed + 1
+  end
+  Net.Send("ChangeNameReq", {}, success, failure)
+  Net.Send("GetSceneInfoReq", {sceneTypes = {scene}})
+  drain()
+  local bytes = read(main)
+  local saved = Json.decode(bytes)
+  assert(saved.revision == before.revision + 1 and saved.profile.scenes[1].currentStage == 50110102,
+    "post-rename transaction did not commit")
+  assert(AdventureData.GetSceneData(scene).currentStage == 50110102, "first queued read used the login snapshot")
+  assert(ok == 1 and failed == 0 and not waiting, "commit did not complete its waiter")
+  Net.Send("ChangeNameReq", {reject = true}, success, failure)
+  drain()
+  assert(ok == 1 and failed == 1 and read(main) == bytes and not waiting and #waiter.waitMsgTable == 0)
+  assert(read(bridgePath .. "diagnostics/lua.log"):find("REVISION_CONFLICT", 1, true))
+elseif case == "packed-slot-retry" then
+  loginWindow.OnShowAnimationEnd()
+  menu.create("First")
+  menu.create("Second")
+  menu.click("slot-1")
+  menu.choose()
+  drain()
+  menu.attach()
+  local calls = 0
+  Net.Send("GetActorInfoReq", {}, function() calls = calls + 1 end)
+  local retry = assert(waiter.waitMsgTable[1].timeoutCallback)
+  menu.click("manage-saves")
+  menu.click("slot-2")
+  menu.choose()
+  menu.click("confirm")
+  loginWindow.OnShowAnimationEnd()
+  drain()
+  assert(calls == 0 and beginHome == 2 and Net.IsConnect() and not waiting)
+  local sequence = Net.msgSequence
+  retry()
+  assert(#queue == 0 and #waiter.waitMsgTable == 0 and Net.msgSequence == sequence,
+    "a timeout retained from the previous slot registered a request on the new login")
+  assert(calls == 0 and not waiting)
+elseif case == "packed-slots" then
   local main = bridgePath .. "profile.json"
   loginWindow.OnShowAnimationEnd()
   assert(menu.get("save-manager"), "login must present save selection")

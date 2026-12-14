@@ -162,6 +162,7 @@ def test_real_ledger_distinguishes_scope_and_historical_artefacts():
     features = {item["id"]: item for item in data["features"]}
     records = {item["id"]: item for item in data["evidence"]}
     assert features["RUN-02"]["device"]["outcome"] == "verified"
+    assert features["RUN-06"]["device"]["records"] == ["members-device"]
     for identity in ("GAME-01", "GAME-02", "GAME-03"):
         assert features[identity]["implementation"] == "planned"
     assert records["mumu-navigation"]["result"] == "verified"

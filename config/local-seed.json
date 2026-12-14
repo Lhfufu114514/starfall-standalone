@@ -24,7 +24,16 @@
   },
   "settings": "",
   "cards": [{"cardUid": 1, "cardId": 10000101, "level": 1, "grade": 0, "quality": 0, "exp": 0}],
-  "items": [],
+  "items": [
+    {"itemUid": 101, "uin": 10001, "itemId": 21000001, "count": 1500, "expireStamp": 0},
+    {"itemUid": 102, "uin": 10001, "itemId": 21000003, "count": 5000, "expireStamp": 0},
+    {"itemUid": 103, "uin": 10001, "itemId": 21010001, "count": 5000, "expireStamp": 0},
+    {"itemUid": 104, "uin": 10001, "itemId": 21000004, "count": 80, "expireStamp": 0},
+    {"itemUid": 105, "uin": 10001, "itemId": 21000009, "count": 80, "expireStamp": 0},
+    {"itemUid": 106, "uin": 10001, "itemId": 21000013, "count": 5, "expireStamp": 0},
+    {"itemUid": 107, "uin": 10001, "itemId": 21030401, "count": 2, "expireStamp": 0},
+    {"itemUid": 108, "uin": 10001, "itemId": 21020004, "count": 2, "expireStamp": 0}
+  ],
   "badges": [],
   "teams": [],
   "storyList": [],

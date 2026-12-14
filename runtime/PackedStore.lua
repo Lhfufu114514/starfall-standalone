@@ -352,7 +352,7 @@ function PackedStore.new(root, json, seed, makeDirectory, validateProfile, migra
     return receipt
   end)
 
-  store.transact = serialized(function(expectedRevision, key, params, apply)
+  store.transact = serialized(function(expectedRevision, key, params, apply, expectedSession)
     if not isCounter(expectedRevision) or type(apply) ~= "function"
         or (key ~= nil and (type(key) ~= "string" or key == "")) then
       return nil, "INVALID_OPERATION"
@@ -361,6 +361,10 @@ function PackedStore.new(root, json, seed, makeDirectory, validateProfile, migra
     if not valid or not request then return nil, "INVALID_OPERATION" end
     local current, failure, previousMain, ledger = readCurrent()
     if not current then return nil, failure end
+    -- The live slot supplies its latest revision, even on a retry. Do not
+    -- silently resume on a backup, another login, or an unrelated writer.
+    if expectedSession ~= nil and (current.recovered or current.session ~= expectedSession
+        or current.revision ~= expectedRevision) then return nil, "REVISION_CONFLICT" end
     -- A lost reply can be retried after later commits. Never return an old profile.
     local prior = ledger.receipts[key]
     if prior then

@@ -16,6 +16,7 @@ end
 
 function Slots.new(factory)
   local slots = {}
+  local selected, revision
 
   local function describe(id)
     local row, reason = factory(id):inspect()
@@ -58,8 +59,12 @@ function Slots.new(factory)
     if not validId(row.id) then return nil, "INVALID_SLOT" end
     local label = cleanName(name)
     if not label then return nil, "INVALID_SLOT_NAME" end
+    local current = self.active == row.id and self.session
+    if current and row.revision ~= revision then return nil, "REVISION_CONFLICT" end
     local saved, failure = factory(row.id):rename(label, row.revision)
     if not saved then return nil, failure end
+    -- Publish the committed revision even if the following menu refresh fails.
+    if current then revision = saved.revision end
     return describe(row.id)
   end
 
@@ -77,12 +82,51 @@ function Slots.new(factory)
     if self.active and self.active ~= id then return nil, "ACTIVE_SLOT" end
     local store, failure = self:check(id)
     if not store then return nil, failure end
-    self.active = id
+    self.active, selected = id, store
     return store
   end
 
+  -- Bind once per login. Even re-entering the same slot retires old callbacks.
+  function slots:beginSession(expectedRevision, playedAt)
+    if not selected then return nil, "SESSION_CLOSED" end
+    local store = selected
+    local first, failure = store:beginSession(expectedRevision, playedAt)
+    if not first then return nil, failure end
+    local session, id = {}, first.session
+    self.session, revision = session, first.revision
+
+    function session:isCurrent()
+      return slots.session == session
+    end
+
+    function session:revision()
+      if not session:isCurrent() then return nil, "SESSION_CLOSED" end
+      return revision
+    end
+
+    function session:read()
+      if not session:isCurrent() then return nil, "SESSION_CLOSED" end
+      local latest, reason = store:load()
+      if not latest then return nil, reason end
+      if latest.recovered or latest.session ~= id or latest.revision ~= revision then
+        return nil, "REVISION_CONFLICT"
+      end
+      return latest
+    end
+
+    function session:transact(key, params, apply)
+      if not session:isCurrent() then return nil, "SESSION_CLOSED" end
+      local saved, reason = store:transact(revision, key, params, apply, id)
+      if not saved then return nil, reason end
+      revision = saved.revision
+      return saved
+    end
+
+    return first
+  end
+
   function slots:close()
-    self.active = nil
+    self.active, self.session, selected, revision = nil, nil, nil, nil
   end
 
   for _, action in ipairs({"trash", "restore", "purge"}) do

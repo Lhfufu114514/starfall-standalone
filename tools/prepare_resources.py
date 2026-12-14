@@ -16,14 +16,14 @@ LUA_CONSUMERS = """
 ActorData ActorMgr ActorService AdventureData AdventureService CardData CardMgr CardService
 Class CurrencyReturnWindow DailySupplyData DailySupplyService
 EnterClampUtil ErrorCode GlobalConst Handler LoginData LoginMgr LoginService LoginWindow MsgWaiter
-MusicPlaybackData MusicPlaybackService Net
+MusicPlaybackData MusicPlaybackService Net TeamData TeamService FormationData FormationService BattleService
 PlotPlayData PlotPlayService Proto Protoc SealService SignData SignService StoryMgr StoryService TableData
 """.split()
 LUA_CONFIG_BUNDLE = "Bundles/904ee34c766c4bfeb496b9ebe55a1571.bundle"
 LUA_CONFIG_SHA256 = "5a0d472218c939ad3aae2b5698112a11ae0e614ec63ce00629a3db98db001aad"
 LUA_TABLES = """
 BaseAttribute BaseCard BaseCardGradeUp BaseCardLevelUp BaseCardLevelUpCost BaseCardQualityUp
-BaseFashion BaseFeature BaseSkillLevelUp
+BaseFashion BaseFeature BaseSkillLevelUp BaseFixed BaseMap BasePlayerLevelUp BaseStage
 """.split()
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PART_NAME = re.compile(r"part-[0-9]{5,}\.bin")

@@ -46,12 +46,42 @@ def test_committed_profile_reaches_original_reader_and_survives_restart(tmp_path
     run_case("packed-replay", tmp_path)
 
 
-def test_packed_save_selection_management_and_switch(tmp_path):
+@pytest.mark.parametrize("case", ("packed-slots", "packed-slot-retry"))
+def test_packed_save_selection_management_and_switch(tmp_path, case):
     (tmp_path / "StarfallStandalone/diagnostics").mkdir(parents=True)
     for slot in range(2, 7):
         (tmp_path / f"StarfallStandalone/slots/{slot}").mkdir(parents=True)
     (tmp_path / "o").write_bytes(compose(ROOT / "runtime", ROOT / "config/local-seed.json"))
-    run_case("packed-slots", tmp_path)
+    run_case(case, tmp_path)
+
+
+def test_original_members_and_teams_across_two_processes(tmp_path):
+    (tmp_path / "StarfallStandalone/diagnostics").mkdir(parents=True)
+    (tmp_path / "o").write_bytes(compose(ROOT / "runtime", ROOT / "config/local-seed.json"))
+    run_case("packed-roster", tmp_path)
+    run_case("packed-roster-restart", tmp_path)
+
+
+def test_packed_session_commit_reaches_next_original_reader(tmp_path):
+    # Add one test operation to the local request table. The production entry,
+    # storage, waiter, scene handler and original scene consumer run unmodified.
+    (tmp_path / "StarfallStandalone/diagnostics").mkdir(parents=True)
+    payload = compose(ROOT / "runtime", ROOT / "config/local-seed.json")
+    marker = b"  return replies\n"
+    assert payload.count(marker) == 1
+    fixture = b"""
+  replies.ChangeNameReq = function(request, context)
+    local saved, reason = context.session:transact("scene:" .. context.sequence, {}, function(draft)
+      draft.scenes[1].currentStage = 50110102
+      if request.reject then return nil, "REVISION_CONFLICT" end
+      return {stage = draft.scenes[1].currentStage}
+    end)
+    if not saved then return nil, reason end
+    return {}
+  end
+"""
+    (tmp_path / "o").write_bytes(payload.replace(marker, fixture + marker))
+    run_case("packed-session-read", tmp_path)
 
 
 @pytest.mark.parametrize("case", ("json", "store", "home", "refusal", "broken-storage", "broken-seed"))
