@@ -77,7 +77,10 @@ end
 -- sends a title ID for a story tier, or the sound ID for an unlocked voice.
 local function canRead(card, base, id)
   if not positive(id) or not base then return false end
-  if id == base.fashion_id then return true end
+  local function owned(fashion)
+    return fashion == base.fashion_id or (card.ownFashionIds and card.ownFashionIds[tostring(fashion)] ~= nil)
+  end
+  if owned(id) then return true end
   if id >= 85010001 and id <= 85010004 then
     local tier = id - 85010001
     for _, story in ipairs(base.story_ids or {}) do
@@ -87,7 +90,7 @@ local function canRead(card, base, id)
     local sound = TableData.GetConfig(id, "BaseCardSound", true)
     return sound and (sound.quality_level or sound.grade_level or sound.grade_fashion)
       and card.quality >= (sound.quality_level or 0) and card.grade >= (sound.grade_level or 0)
-      and (not sound.grade_fashion or sound.grade_fashion == base.fashion_id)
+      and (not sound.grade_fashion or owned(sound.grade_fashion))
   end
   return false
 end

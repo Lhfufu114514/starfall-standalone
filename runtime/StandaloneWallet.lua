@@ -113,7 +113,37 @@ function Wallet.apply(draft, costs, grants, shared, allocate, now)
     granted[i] = {uid=row.itemUid, itemId=row.itemId, count=grant.count, expireStamp=row.expireStamp}
   end
   draft.items = staged
+  if shared.guild and shared.guild.onSpend and draft.guild and #spent > 0 then
+    shared.guild.onSpend(draft, spent, now, shared.clock)
+  end
   return {spent=spent, granted=granted}
+end
+
+-- Build ItemTuple replies from one successful Wallet.apply, before returning
+-- from the transaction. Only permanent grants to the same actual stack merge.
+-- ItemInfo.count is int64, but an ItemTuple count must fit signed int32.
+function Wallet.rewardTuples(batch)
+  local rewards, stacks = setmetatable({}, getmetatable(batch.granted)), {}
+  local kind = ProtoEnum.TUPLE_TYPE.ITEM
+  for _, grant in ipairs(batch.granted) do
+    local uid, item, count = grant.uid, grant.itemId, grant.count
+    if not integer(uid) or uid <= 0 or not integer(item) or item <= 0
+        or not integer(count) or count <= 0 or (grant.tupleType and grant.tupleType ~= kind) then
+      return nil, "INVALID_ITEM"
+    end
+    local permanent = (grant.expireStamp or 0) == 0
+    local tuple = permanent and stacks[uid]
+    if not tuple then
+      tuple = {tupleType=kind, itemId=item, uid=uid, count=0}
+      rewards[#rewards+1] = tuple
+      if permanent then stacks[uid] = tuple end
+    elseif tuple.itemId ~= item then
+      return nil, "INVALID_ITEM"
+    end
+    if count > 0x7fffffff - tuple.count then return nil, "ITEM_OVERFLOW" end
+    tuple.count = tuple.count + count
+  end
+  return rewards
 end
 
 function Wallet.bind(replies, profile, write, json, shared)

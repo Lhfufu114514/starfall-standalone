@@ -167,6 +167,30 @@ assert(Wallet.apply(draft,{}, {item(gem,1)},shared,nextUid))
 assert(Wallet.apply(draft,{item(gem,1)}, {},shared,nextUid))
 assert(Items.count(draft.items,gem)==0 and paid.granted[3].count==5)
 
+-- A reward window shows the increase in each actual stack, in the order in
+-- which it first appeared, independent of the previous balance or costs.
+local high = 9007199254740993
+local mixed = {actor={uin=10001},items={row(high,coin,50),row(high+1,gem,100)}}
+local batch = assert(Wallet.apply(mixed,{item(coin,4)},{
+  item(coin,1), item(gem,3), item(coin,2), item(herb,9,nil,now+60),
+  item(herb,4), item(gem,8), item(herb,7,nil,now+60), item(herb,10),
+},shared,nextUid))
+local summary = assert(Wallet.rewardTuples(batch))
+assert(#batch.granted==8 and #summary==5)
+assert(summary[1].uid==high and summary[1].count==3 and summary[1].tupleType==1)
+assert(summary[2].uid==high+1 and summary[2].count==11)
+assert(summary[3].count==9 and summary[4].count==14 and summary[5].count==7)
+assert(summary[3].uid~=summary[4].uid and summary[3].uid~=summary[5].uid)
+assert(Items.count(mixed.items,coin)==49 and Items.count(mixed.items,gem)==111)
+summary[1].count=999
+assert(batch.granted[1].count==1 and Wallet.rewardTuples(batch)[1].count==3)
+local wide = assert(Wallet.apply(mixed,{}, {item(coin,2147483647),item(coin,1)},shared,nextUid))
+local view, failure = Wallet.rewardTuples(wide)
+assert(not view and failure=="ITEM_OVERFLOW" and Items.count(mixed.items,coin)==2147483697)
+local single = assert(Wallet.apply(mixed,{}, {item(gem,2147483647)},shared,nextUid))
+assert(Wallet.rewardTuples(single)[1].count==2147483647)
+assert(not Wallet.rewardTuples({granted={{tupleType=3,itemId=coin,count=1,uid=high}}}))
+
 -- Exhaust small balances in both input orders. The check and the commit
 -- must agree, and a generic cost may never steal a required instance.
 local function checkSplit(permanent, limited, pinned, any, costs)

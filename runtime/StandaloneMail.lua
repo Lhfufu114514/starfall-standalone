@@ -1,287 +1,285 @@
--- Mail, notices and exchange codes (T19).
---
--- The original service kept mail in a database, fetched notices from an HTTP
--- endpoint and validated redemption codes server side. None of that exists
--- offline, so every flow is answered from the save slot itself:
---   * profile.mail holds the mailbox and the list of already-spent codes,
---   * notices are one local payload handed to the original NoticeService,
---   * the valid exchange codes are the fixed set below (same for every slot).
+-- T19. Writes run on the slot's transaction draft. The wallet delta is
+-- published by Bootstrap before the original mail/code handlers run.
 local Mail = {}
 
-local function integer(value)
-  return math.type(value) == "integer"
-end
-
-local function string(value)
-  return type(value) == "string"
-end
-
--- Offline redemption codes. Tuples use the same "1:itemId:count" form as
--- MailInfo.attachment. There is no online service to ask, so the set is fixed
--- here and each slot records which codes it already spent in mail.usedCodes.
+-- Opt-in, local to each slot. No mail or extra currency is seeded at login.
 local CODES = {
   STARFALL = "1:21000001:1500",
   GIRLCAFE = "1:21000003:5000",
   CAFE2026 = "1:21000004:60",
 }
 
--- The original client fetched /all_notices over HTTP and handed the decoded
--- `data` to NoticeService.GetAllMailsRsp. The standalone build answers with
--- the same shape: `normals` is the shelf, `drafts` stays empty. A new table is
--- built on every call because the response handler sorts and keeps the list.
-local NOTICE_TEXT = table.concat({
-  "欢迎来到星落单机版。",
-  "本存档完全在本机运行，不上传任何数据。",
-  "当前为社区本地化抢救版本，公告与邮件均由本机生成。",
-}, "\n")
-
-local function notice(uid, title, subTitle, content, sortValue)
-  return {
-    uid = uid, shelfArea = 1, sortValue = sortValue, dataType = 1,
-    title = title, subTitle = subTitle, content = content, modelType = 1,
-    url = "", picUrl = "", jumpTarget = "", visibleFunc = "",
-    startStamp = 0, endStamp = 4102444800,
-  }
+local function integer(value, minimum)
+  return math.type(value) == "integer" and value >= minimum
 end
 
-function Mail.notices()
-  return {
-    normals = {
-      notice(1, "星落单机版", "本地公告", NOTICE_TEXT, 2),
-      notice(2, "存档与邮件", "使用说明",
-        "邮件、公告与兑换码都由本存档提供。\n领取附件后物品会立即进入背包。", 1),
-    },
-    drafts = {},
-  }
-end
-
-local INTEGER_FIELDS = {"mailUid", "sendStamp", "expireStamp", "globalSeq"}
-local STRING_FIELDS = {"identify", "title", "senderName", "content", "attachment", "extra"}
-local BOOLEAN_FIELDS = {"canDelete", "fetched", "read", "cliParse", "canPrior"}
-local LIST_FIELDS = {"senderParams", "titleParams", "contentParams"}
-
-function Mail.valid(profile, json)
-  local state = profile.mail
-  if state == nil then return true end
-  if not json.isObject(state) then return false end
-  if not integer(state.mailSeq) or state.mailSeq < 0 then return false end
-  if not integer(state.nextUid) or state.nextUid < 1 then return false end
-  if not json.isArray(state.mails) or not json.isArray(state.usedCodes) then return false end
-  local seen = {}
-  for _, row in ipairs(state.mails) do
-    if not json.isObject(row) then return false end
-    for _, key in ipairs(INTEGER_FIELDS) do
-      if not integer(row[key]) or row[key] < 0 then return false end
-    end
-    if row.mailUid < 1 or seen[row.mailUid] then return false end
-    seen[row.mailUid] = true
-    for _, key in ipairs(STRING_FIELDS) do
-      if row[key] ~= nil and not string(row[key]) then return false end
-    end
-    for _, key in ipairs(BOOLEAN_FIELDS) do
-      if row[key] ~= nil and type(row[key]) ~= "boolean" then return false end
-    end
-    for _, key in ipairs(LIST_FIELDS) do
-      if row[key] ~= nil and not json.isArray(row[key]) then return false end
-    end
+local function mailbox(draft, codec)
+  if not draft.mail then
+    draft.mail = codec.decode('{"schema":1,"mailSeq":0,"nextUid":1,"mails":[],"usedCodes":[]}')
   end
-  for _, code in ipairs(state.usedCodes) do
-    if not string(code) then return false end
+  return draft.mail
+end
+
+-- A grant must have exactly the same interpretation as the attachment preview.
+-- In particular, never skip an empty token or accept partial lists.
+local function attachments(text)
+  if type(text) ~= "string" then return end
+  local list = {}
+  if text == "" then return list end
+  for token in (text .. "|"):gmatch("([^|]*)|") do
+    local id, count = token:match("^1:(%d+):(%d+)$")
+    id, count = tonumber(id), tonumber(count)
+    if not integer(id, 1) or id > 0x7fffffff or not integer(count, 1) then return end
+    if count > 0x7fffffff then return nil, "ITEM_OVERFLOW" end
+    list[#list+1] = {tupleType=ProtoEnum.TUPLE_TYPE.ITEM, itemId=id, count=count}
+  end
+  return list
+end
+
+local strings = {"identify", "title", "senderName", "content", "attachment", "extra"}
+local flags = {"canDelete", "fetched", "read", "cliParse", "canPrior"}
+local arrays = {"senderParams", "titleParams", "contentParams"}
+
+local function validFields(row, codec)
+  for _, key in ipairs(strings) do
+    if row[key] ~= nil and type(row[key]) ~= "string" then return false end
+  end
+  for _, key in ipairs(flags) do
+    if row[key] ~= nil and type(row[key]) ~= "boolean" then return false end
+  end
+  for _, key in ipairs(arrays) do
+    if row[key] ~= nil then
+      if not codec.isArray(row[key]) then return false end
+      for _, value in ipairs(row[key]) do if type(value) ~= "string" then return false end end
+    end
   end
   return true
 end
 
--- MailInfo.attachment is a "|"-joined list of "1:itemId:count" tuples.
--- Returns nil when any token is malformed so a bad config is never silently
--- treated as a mail without attachments.
-local function attachments(text)
-  local list = {}
-  if text == "" then return list end
-  for token in text:gmatch("[^|]+") do
-    local kind, id, count = token:match("^(%d+):(%d+):(%d+)$")
-    local itemId, amount = tonumber(id), tonumber(count)
-    if kind ~= "1" or not integer(itemId) or not integer(amount) or itemId < 1 or amount < 1 then
-      return nil
-    end
-    list[#list + 1] = {tupleType = ProtoEnum.TUPLE_TYPE.ITEM, itemId = itemId, count = amount}
+function Mail.valid(profile, codec)
+  local state = profile.mail
+  if state == nil then return true end
+  if not codec.isObject(state) or state.schema ~= 1 or not integer(state.mailSeq, 0)
+      or not integer(state.nextUid, 1) or not codec.isArray(state.mails)
+      or not codec.isArray(state.usedCodes) then return false end
+  local seen = {}
+  for _, row in ipairs(state.mails) do
+    if not codec.isObject(row) or not validFields(row, codec)
+        or not integer(row.mailUid, 1) or row.mailUid >= state.nextUid or seen[row.mailUid]
+        or not integer(row.globalSeq, 0) or row.globalSeq > state.mailSeq
+        or not integer(row.sendStamp, 0) or not integer(row.expireStamp, 0)
+        or type(row.attachment) ~= "string" or type(row.read) ~= "boolean"
+        or type(row.fetched) ~= "boolean" or type(row.canDelete) ~= "boolean" then return false end
+    seen[row.mailUid] = true
   end
-  return list
+  for _, code in ipairs(state.usedCodes) do
+    -- A retired code remains spent if a later version brings it back.
+    if type(code) ~= "string" or code == "" or code ~= code:upper() or seen[code] then return false end
+    seen[code] = true
+  end
+  return true
 end
 
-local function drops(granted)
-  local list = {}
-  for _, row in ipairs(granted) do
-    list[#list + 1] = {
-      item = {tupleType = ProtoEnum.TUPLE_TYPE.ITEM, itemId = row.itemId, count = row.count, uid = row.uid},
-      changeItem = {}, isNew = false,
-    }
-  end
-  return list
-end
-
--- Payload of a mail for the original MailInfo schema. Params stay empty and
--- content is plain text: the local mail has no template variables to expand.
-local function entry(mail, uid, sequence, now)
-  local row = {
-    mailUid = uid, identify = mail.identify or "", title = mail.title or "系统邮件",
-    senderName = mail.senderName or "星落单机版", content = mail.content or "",
-    attachment = mail.attachment or "", sendStamp = mail.sendStamp or now or 0,
-    expireStamp = mail.expireStamp or 0, globalSeq = sequence,
-    canDelete = mail.canDelete ~= false, fetched = false, read = false,
-    cliParse = mail.cliParse == true,
-    canPrior = mail.canPrior == true, extra = mail.extra or "",
-  }
-  -- Optional repeated fields are only written when the sender supplied them:
-  -- an empty plain Lua table would not round-trip as a JSON array.
-  for _, key in ipairs({"senderParams", "titleParams", "contentParams"}) do
-    if mail[key] ~= nil then row[key] = mail[key] end
-  end
-  return row
-end
-
--- Shared reward-mail entry point for gameplay systems. Must be called inside a
--- write transaction (draft is the transaction's private profile). Returns the
--- new mailUid, or nil and a reason string.
-function Mail.send(draft, fields, now)
-  local state = draft.mail
-  if type(state) ~= "table" or not integer(state.nextUid) then return nil, "INVALID_MAIL" end
-  if type(fields) ~= "table" then return nil, "INVALID_MAIL" end
-  local attachment = fields.attachment or ""
-  if not string(attachment) or (attachment ~= "" and attachments(attachment) == nil) then
+-- For other local producers. Call inside a transaction and propagate failures.
+-- The packed runtime supplies its JSON codec in the enclosing scope.
+function Mail.send(draft, fields, now, codec)
+  codec = codec or json or require("StandaloneJson")
+  if type(fields) ~= "table" or not validFields(fields, codec) or not integer(now, 0) then
     return nil, "INVALID_MAIL"
   end
+  local sent, expires = fields.sendStamp, fields.expireStamp
+  if sent == nil then sent = now end
+  if expires == nil then expires = 0 end
+  if not integer(sent, 0) or not integer(expires, 0) or (expires ~= 0 and expires <= sent) then
+    return nil, "INVALID_MAIL"
+  end
+  local text = fields.attachment or ""
+  local list, code = attachments(text)
+  if not list then return nil, code or "INVALID_MAIL" end
+  for _, grant in ipairs(list) do
+    if not TableData.GetConfig(grant.itemId, "BaseItem", true) then return nil, "INVALID_ITEM" end
+  end
+  local state = mailbox(draft, codec)
   local uid = state.nextUid
-  if uid < 1 or uid == math.maxinteger then return nil, "MAIL_UID_EXHAUSTED" end
-  state.mailSeq = state.mailSeq + 1
-  local row = entry(fields, uid, state.mailSeq, now)
-  state.mails[#state.mails + 1] = row
-  state.nextUid = uid + 1
+  if not integer(uid, 1) or uid == math.maxinteger then return nil, "MAIL_UID_EXHAUSTED" end
+  if state.mailSeq == math.maxinteger then return nil, "COUNTER_EXHAUSTED" end
+  state.mailSeq, state.nextUid = state.mailSeq+1, uid+1
+  local row = {
+    mailUid=uid, globalSeq=state.mailSeq, sendStamp=sent, expireStamp=expires,
+    identify=fields.identify or "", title=fields.title or "系统邮件",
+    senderName=fields.senderName or "星落单机版", content=fields.content or "",
+    attachment=text, extra=fields.extra or "", canDelete=fields.canDelete ~= false,
+    fetched=false, read=false, cliParse=fields.cliParse == true, canPrior=fields.canPrior == true,
+  }
+  for _, key in ipairs(arrays) do row[key] = fields[key] end
+  -- Keep the row independent of mutable caller-owned parameter lists.
+  state.mails[#state.mails+1] = codec.decode(codec.encode(row))
   return uid
 end
 
-local function find(state, uid, now)
-  for _, row in ipairs(state.mails) do
+local function grant(draft, list, shared, allocate, now, codec)
+  local batch, code = shared.wallet.apply(draft, {}, list, shared, allocate, now)
+  if not batch then return nil, code end
+  local rewards, reason = shared.wallet.rewardTuples(batch)
+  if not rewards then return nil, reason end
+  local drops = codec.array()
+  for i, tuple in ipairs(rewards) do
+    drops[i] = {item=tuple, changeItem=codec.array(), isNew=false}
+  end
+  return drops
+end
+
+-- A previously settled expiry cannot be undone by moving the device clock back.
+local function effective(profile, now)
+  return math.max(now, profile.clock and profile.clock.seen or 0)
+end
+
+local function live(row, now)
+  return row.expireStamp == 0 or row.expireStamp > now
+end
+
+function Mail.deadline(profile)
+  local due, seen = math.maxinteger, effective(profile, 0)
+  if profile.mail then
+    for _, row in ipairs(profile.mail.mails) do
+      if row.expireStamp > seen then due = math.min(due, row.expireStamp) end
+    end
+  end
+  return due
+end
+
+local function find(draft, uid, now)
+  if not integer(uid, 1) then return nil, "INVALID_MAIL" end
+  for index, row in ipairs(draft.mail and draft.mail.mails or {}) do
     if row.mailUid == uid then
-      if row.expireStamp ~= 0 and row.expireStamp <= now then return nil, "MAIL_EXPIRED" end
-      return row
+      if not live(row, effective(draft, now)) then return nil, "MAIL_EXPIRED" end
+      return row, nil, index
     end
   end
   return nil, "MAIL_NOT_EXIST"
 end
 
-local function claimable(row, now)
-  return not row.fetched and (row.expireStamp == 0 or row.expireStamp > now) and row.attachment ~= ""
-end
-
-function Mail.bind(replies, profile, write, json, shared)
-  local clock = shared.clock
-
-  replies.GetAllMailsReq = function()
-    local state = profile.mail
-    if state == nil then return {mailSeq = 0, mails = {}} end
-    local now = clock:now()
-    local list = {}
-    for _, row in ipairs(state.mails) do
-      if row.expireStamp == 0 or row.expireStamp > now then list[#list + 1] = row end
+function Mail.bind(replies, profile, write, codec, shared)
+  -- D415 replaces MailData.mails on each response, including after a slot switch.
+  replies.GetAllMailsReq = function(_, context)
+    local state, list = profile.mail, codec.array()
+    local now = effective(profile, context and context.now or shared.clock:now())
+    if state then
+      for _, row in ipairs(state.mails) do
+        if live(row, now) then list[#list+1] = row end
+      end
     end
-    -- The offline mailbox is small: always answer with the whole live list.
-    return {mailSeq = state.mailSeq, mails = list}
+    return {mailSeq=state and state.mailSeq or 0, mails=list}
   end
 
   write("MarkMailReadReq", function(draft, request, _, _, now)
-    local state = draft.mail
-    if state == nil then return nil, "MAIL_NOT_EXIST" end
-    local row, code = find(state, request.mailUid, now)
+    local row, code = find(draft, request.mailUid, now)
     if not row then return nil, code end
     if not row.read then
-      row.read = true
-      state.mailSeq = state.mailSeq + 1
-      row.globalSeq = state.mailSeq
+      if draft.mail.mailSeq == math.maxinteger then return nil, "COUNTER_EXHAUSTED" end
+      draft.mail.mailSeq = draft.mail.mailSeq+1
+      row.read, row.globalSeq = true, draft.mail.mailSeq
     end
     return {}
   end)
 
   write("FetchMailAttachmentReq", function(draft, request, _, allocate, now)
-    local state = draft.mail
-    if state == nil then return nil, "MAIL_NOT_EXIST" end
-    local targets = {}
-    if integer(request.mailUid) and request.mailUid ~= 0 then
-      local row, code = find(state, request.mailUid, now)
+    local state, uid, targets = draft.mail, request.mailUid, {}
+    if not integer(uid, 0) then return nil, "INVALID_MAIL" end
+    if uid > 0 then
+      local row, code = find(draft, uid, now)
       if not row then return nil, code end
       if row.fetched then return nil, "MAIL_ALREADY_FETCHED" end
       if row.attachment == "" then return nil, "MAIL_NO_ATTACHMENT" end
       targets[1] = row
-    else
+    elseif state then
       for _, row in ipairs(state.mails) do
-        if claimable(row, now) then targets[#targets + 1] = row end
+        if not row.fetched and row.attachment ~= "" and live(row, effective(draft, now)) then
+          targets[#targets+1] = row
+        end
       end
-      if #targets == 0 then return {fetchedUidLst = {}, items = {}} end
     end
+    if #targets == 0 then return {fetchedUidLst=codec.array(), items=codec.array()} end
+    if state.mailSeq > math.maxinteger-#targets then return nil, "COUNTER_EXHAUSTED" end
     local grants = {}
     for _, row in ipairs(targets) do
-      local list = attachments(row.attachment)
-      if not list then return nil, "INVALID_MAIL" end
-      for _, tuple in ipairs(list) do grants[#grants + 1] = tuple end
+      local list, code = attachments(row.attachment)
+      if not list then return nil, code or "INVALID_MAIL" end
+      for _, tuple in ipairs(list) do grants[#grants+1] = tuple end
     end
-    local result, code = shared.wallet.apply(draft, {}, grants, shared, allocate, now)
-    if not result then return nil, code end
-    local uids = {}
-    for _, row in ipairs(targets) do
-      row.fetched = true
-      state.mailSeq = state.mailSeq + 1
-      row.globalSeq = state.mailSeq
-      uids[#uids + 1] = row.mailUid
+    local drops, code = grant(draft, grants, shared, allocate, now, codec)
+    if not drops then return nil, code end
+    local uids = codec.array()
+    for i, row in ipairs(targets) do
+      state.mailSeq = state.mailSeq+1
+      row.read, row.fetched, row.globalSeq = true, true, state.mailSeq
+      uids[i] = row.mailUid
     end
-    return {fetchedUidLst = uids, items = drops(result.granted)}
+    return {fetchedUidLst=uids, items=drops}
   end)
 
   write("DeleteMailReq", function(draft, request, _, _, now)
-    local state = draft.mail
-    if state == nil then return nil, "MAIL_NOT_EXIST" end
-    for index, row in ipairs(state.mails) do
-      if row.mailUid == request.mailUid then
-        if not row.canDelete then return nil, "MAIL_CANNOT_DELETE" end
-        if not row.fetched and row.attachment ~= "" then return nil, "MAIL_NOT_FETCHED" end
-        table.remove(state.mails, index)
-        state.mailSeq = state.mailSeq + 1
-        return {}
-      end
-    end
-    return nil, "MAIL_NOT_EXIST"
+    local row, code, index = find(draft, request.mailUid, now)
+    if not row then return nil, code end
+    if not row.canDelete then return nil, "MAIL_CANNOT_DELETE" end
+    if not row.fetched and row.attachment ~= "" then return nil, "MAIL_NOT_FETCHED" end
+    if draft.mail.mailSeq == math.maxinteger then return nil, "COUNTER_EXHAUSTED" end
+    table.remove(draft.mail.mails, index)
+    draft.mail.mailSeq = draft.mail.mailSeq+1
+    return {}
   end)
 
   write("UseExchangeCodeReq", function(draft, request, _, allocate, now)
-    local state = draft.mail
-    if state == nil then return nil, "EXCHANGE_CODE_INVALID" end
-    local code = string(request.code) and request.code:upper() or ""
+    local code = type(request.code) == "string" and request.code:upper() or ""
     local text = CODES[code]
     if not text then return nil, "EXCHANGE_CODE_INVALID" end
+    local state = mailbox(draft, codec)
     for _, used in ipairs(state.usedCodes) do
       if used == code then return nil, "EXCHANGE_CODE_USED" end
     end
-    local result, failure = shared.wallet.apply(draft, {}, attachments(text), shared, allocate, now)
-    if not result then return nil, failure end
-    state.usedCodes[#state.usedCodes + 1] = code
-    state.mailSeq = state.mailSeq + 1
-    return {code = code, rewards = drops(result.granted)}
+    local drops, failure = grant(draft, attachments(text), shared, allocate, now, codec)
+    if not drops then return nil, failure end
+    state.usedCodes[#state.usedCodes+1] = code
+    return {code=code, rewards=drops}
+  end, function(_, _, saved)
+    -- The original profile material list only redraws on open and on an
+    -- energy timer. Refresh it after SyncItemsRsp and the redemption reply.
+    local player = WinResConfig and WinResConfig.PlayerWindow
+    if player and not saved.replayed and UIMgr:IsWindowOpen(player.name) then
+      require("PlayerWindow").UpdateResources()
+    end
   end)
 end
 
--- Replace the original HTTP notice request with one that answers locally and
--- forwards the payload to the client's normal response handler. Returns false
--- when the client module is absent (unit tests, a slimmed runtime).
+function Mail.refresh(replies, now, push)
+  if not MailData or not MailService then return end
+  push("GetAllMailsRsp", replies.GetAllMailsReq(nil, {now=now}))
+  local window = WinResConfig.MailWindow
+  if window and UIMgr:IsWindowOpen(window.name) then
+    -- GetAllMailsRsp replaces the model only. The original DELETE event also
+    -- rebuilds the rows and releases the detail view for an expired letter.
+    MailData.deleteTempId = nil
+    UIMgr:SendWindowMessage(window.name, WindowMsgEnum.Mail.DELETE, nil)
+  end
+end
+
 function Mail.install(trace)
-  if Mail.installed then return true end
-  local ok, service = pcall(require, "NoticeService")
-  if not ok or type(service) ~= "table" or type(service.GetAllMailsRsp) ~= "function" then
-    if trace then trace("notice-unavailable") end
+  -- D415 displays zero as permanent, yet checks only expiry > current time
+  -- for the home indicator. Keep the native check for finite letters.
+  local ok = pcall(require, "RedDot_Mail")
+  if not ok or not RedDot_Mail or not RedDot_Mail.CanGetItem then
+    if trace then trace("mail-indicator-unavailable") end
+    return
+  end
+  local original = RedDot_Mail.CanGetItem
+  RedDot_Mail.CanGetItem = function()
+    if not MailData then return false end
+    if original() then return true end
+    for _, row in ipairs(MailData.mails or {}) do
+      if row.expireStamp == 0 and not row.fetched and row.attachment and row.attachment ~= "" then return true end
+    end
     return false
   end
-  service.GetAllNoticesReq = function(showTips, jump, notOpenWindow)
-    return service.GetAllMailsRsp(Mail.notices(), showTips, jump, notOpenWindow)
-  end
-  Mail.installed = true
-  return true
 end
 
 return Mail

@@ -18,12 +18,24 @@ Class CurrencyReturnWindow DailySupplyData DailySupplyService EnergyService
 EnterClampUtil ErrorCode GlobalConst Handler LoginData LoginMgr LoginService LoginWindow MsgWaiter
 MusicPlaybackData MusicPlaybackService Net TeamData TeamService FormationData FormationService BattleService
 PlotPlayData PlotPlayService Proto Protoc SealService SignData SignService StoryMgr StoryService TableData
+BadgeService BadgeData BagService GuildData GuildService GuildWarData GuildWarService
+BattleData BattleScene
+SealData SealMgr SealWindow RedDot_Seal SealSynthesisWindow SealSynthesisItemTipsWindow GetItemTips
+RedDot_Story MusicPlaybackMgr SoundUtil
+LoadModule NoticeScriptList NoticeService NoticeData NoticeWindow RedDot_Notice StringUtil HomeWindow FunctionQueueUtil
+MailData MailService MailMgr MailWindow RedDot_Mail CodeWindow PlayerWindow Util
 """.split()
 LUA_CONFIG_BUNDLE = "Bundles/904ee34c766c4bfeb496b9ebe55a1571.bundle"
 LUA_CONFIG_SHA256 = "5a0d472218c939ad3aae2b5698112a11ae0e614ec63ce00629a3db98db001aad"
 LUA_TABLES = """
 BaseAttribute BaseCard BaseCardGradeUp BaseCardLevelUp BaseCardLevelUpCost BaseCardQualityUp
 BaseFashion BaseFeature BaseSkillLevelUp BaseFixed BaseMap BasePlayerLevelUp BaseStage BaseItem BaseBuyTime
+BaseSkill BaseCardSound BaseCardHandBook BaseCardHandBookGrow BaseStory BaseStoryChapter BaseStoryCg
+BaseStoryMonster BaseSound BaseSoundChapter BaseSoundPath BasePlotPart BasePlotSection BasePlotReward
+BaseBadge BaseBadgeAttribute BaseBadgeLevelUp BaseBadgeSuit BaseBadgeSuitGroup
+BaseSeal BaseSealBigLevelUp BaseSealBigQualityUp BaseSealBigAddUp BaseSealJob
+BaseGuildLevelUp BaseGuildHeadIcon BaseGuildPolicy BaseActivitySignIn BaseGuildWar BaseChapter BaseTask
+BaseMonsterGroup BaseBuilding BaseMonster BaseMonsterPart4000 BaseMonsterPart11005
 """.split()
 SHA256 = re.compile(r"[0-9a-f]{64}")
 PART_NAME = re.compile(r"part-[0-9]{5,}\.bin")

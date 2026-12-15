@@ -45,9 +45,11 @@ function pb.encode(name, data)
           parts[#parts + 1] = tag .. varint(#entry) .. entry
         end
         value = ""
-      elseif field.label == 3 and field.type == 11 then
+      elseif field.label == 3 and (field.type == 11 or field.type == 9) then
+        -- Each repeated string has its own length, including empty strings.
+        -- CardInfo.badgeAttributes is a list of colon-separated modifiers.
         for _, item in ipairs(value) do
-          local entry = pb.encode(field.type_name, item)
+          local entry = field.type == 11 and pb.encode(field.type_name, item) or item
           parts[#parts + 1] = tag .. varint(#entry) .. entry
         end
         value = ""
@@ -99,6 +101,8 @@ function pb.decode(name, bytes)
         if maps[field.type_name] then
           local entry = pb.decode(field.type_name, value)
           list[entry.key] = entry.value
+        elseif field.type == 9 then
+          list[#list + 1] = value
         elseif field.type == 11 then
           list[#list + 1] = pb.decode(field.type_name, value)
         elseif wire == 0 then

@@ -1,5 +1,36 @@
 # 星落单 APK 施工状态
 
+## 2026-12-15 · T19 邮件、公告与兑换码
+
+[Issue #45](https://github.com/luckyking232/starfall-standalone/issues/45) 和 [PR #47](https://github.com/luckyking232/starfall-standalone/pull/47) 接入分档邮箱与本地兑换，登录和主页公告沿用原窗口。[复测步骤及设备记录](docs/mail-notice.md)说明本地规则、事务边界和实际入口。
+
+- 断网实测单领、全领合并、已读和删除、附件红点、选中信件自然过期、三种兑换码、个人资料页即时刷新、切档和重启。样例邮件只存在于隔离档。正式新档仍是 3 级和空邮箱。
+- Windows 全量通过 529 项和 55 个子测试，两个符号链接用例在 WSL 通过。固定包内 7523 个 bundle，运行脚本 289817 字节，偏移 128。开发签名 APK 共 4195028124 字节，SHA-256 为 `45aac2c3f4a4b1bc38b96313ee8daea860a874ccfebd8a9785ad0fc5ba2b622d`。16 KiB 对齐及 v1、v2、v3 验签通过。
+
+## 2026-12-15 · 普通编队、剧情回看和音频补验
+
+- [成员 #37](https://github.com/luckyking232/starfall-standalone/issues/37) 补齐[普通编队与成员详情联验](docs/member-systems.md#普通编队与成员详情联验)。菲尼斯换装后外观同步，穿戴徽章后攻击 309 → 363，图鉴激活后为 365，冷启后两页均为 365。组合测试增加了第 8 队在换装、图鉴激活和重启后的读取。
+- [事迹 #40](https://github.com/luckyking232/starfall-standalone/issues/40) 已核对[断网设备的剧情、CG 与音乐](docs/story.md#断网设备补验)。剧情回看前后存档完全一致，切歌与复播已核对进程音频。原有 24 份档案的 48 个主备文件全部未变。保留 3 级正式新档，未更换 APK。
+- Lenfoled 的 [普通预设文档](docs/team-presets-projection.md)、[招募配置核对](docs/gacha-config-verification.md)和[战斗应答示例](docs/battle-apk-integration.md)已分别随 #50、#44、#42 合入 `test`。后两项提供固定配置和宿主验证，实际抽取与主线战斗仍按原任务跟进。
+
+## 2026-12-15 · T12 职介刻印与同批领奖合并
+
+[#48](https://github.com/luckyking232/starfall-standalone/issues/48) 与 [#40](https://github.com/luckyking232/starfall-standalone/issues/40) 追加到 [PR #46](https://github.com/luckyking232/starfall-standalone/pull/46)。固定资源、正式 3 级新档未改变。见[刻印与实测记录](docs/seals.md)和[同批奖励](docs/wallet-energy.md#同批奖励的显示)。
+
+- 断网实测四名成员的图鉴奖励下发一行欧泊 ×80，余额 1500 → 1580，四条领取标记都保留。未改原弹窗。独立实例和限时物品仍分别下发。
+- 专用 40 级档在成员页验证同职介共享、换装和卸下、主刻印 14 → 15 → 打磨 → 16、批量普通与幸运合成、三孔冷启保留。两名异刃角色的攻击同时提升 60，坚甲未变。重启后 90 秒演练成绩 41009。此前 23 档的 46 个主备文件散列未变。
+- Windows 全量通过 520 项、55 个子测试，两个符号链接用例在 WSL 通过。开发 APK 大小 4195011740 字节，SHA-256 为 `b35dbdf657d2ae9969b9c369aedac0e5b60113e5da3f6c51a6b1c4be020eb465`。v1/v2/v3 验签、16 KiB 对齐、设备运行代码与本地组合输出一致性均通过。普通产出、商店和增幅的边界见 T32、T18、T44。
+
+## 2026-12-15 · 成员养成、徽章、探险队与事迹
+
+本批跟踪 [#37](https://github.com/luckyking232/starfall-standalone/issues/37)、[#38](https://github.com/luckyking232/starfall-standalone/issues/38)、[#39](https://github.com/luckyking232/starfall-standalone/issues/39) 和 [#40](https://github.com/luckyking232/starfall-standalone/issues/40)。从 `test 888fc62` 开始，已同步至 `c70ff68`。固定资源版本仍为 `ef06c70`。入口与证据见[四项开发与验收记录](docs/member-systems.md)。
+
+- 正式种子保持 3 级。探险队 12 级、徽章 15 级，使用独立开发档验收。测试档、设备日志和 APK 均留在本机。
+- 成员养成、图鉴成长、穿戴与钱包使用当前存档。徽章按配置权重抽取，默认按加成方式和目标属性排除主副同词条。推定和修改位置见[徽章规则](docs/badges.md)。
+- [探险队](docs/guild.md) 的队员与组织均标明本地模拟。演练和会战单独接入，主线战斗与账号自然升级尚待实现。主线剧情回看、图鉴、收藏和播放列表的来源边界见[事迹](docs/story.md)。
+- 全量 Windows 507 项和 55 个子测试通过，两个符号链接用例在 WSL 补验通过。最终开发 APK 已通过 16 KiB 对齐、v1/v2/v3 验签和包内运行代码比对。SHA-256 为 `1262927e86d59523a26ae3b783633f848e8d42114a95672535f5313d7a273a11`。
+- MuMu Android 15 断网实测升级、技能、觉醒、切换已持有衣装、穿戴、强化到 12 级、重构预览中断和确认、图鉴奖励与成长、曲目切换与收藏、NPC 入队签到和两次 90 秒演练。22 个已有档位的 44 个主备文件散列未变。会战处于休战期，战斗结算与补偿用宿主场景验证。
+
 ## 2026-12-15 · T04 共享日历与理性购买日界
 
 [#35](https://github.com/luckyking232/starfall-standalone/issues/35) 与 [PR #36](https://github.com/luckyking232/starfall-standalone/pull/36) 接入登录、计时和普通写入的共享日历。每次请求在处理时取一次时间，交给业务和钱包。旧档的已记录购买日作为日历迁移下限。详见[调用约定与复测](docs/wallet-energy.md)。

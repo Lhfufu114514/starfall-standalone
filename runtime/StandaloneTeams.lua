@@ -178,4 +178,5 @@ function Teams.bind(replies, profile, write, json)
   end
 end
 
+Teams.formation = formation
 return Teams

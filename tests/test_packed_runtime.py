@@ -56,7 +56,9 @@ def fixture(tmp_path, bootstrap):
     modules.mkdir()
     for name in ("StandaloneJson", "StandaloneItems", "StandaloneClock", "StandaloneSlots", "StandaloneSaveMenu",
                  "StandaloneSaveView", "StandaloneWallet", "StandaloneEnergy", "StandaloneMembers",
-                 "StandaloneTeams", "StandaloneMail"):
+                 "StandaloneTeams", "StandaloneGrowth", "StandaloneBadges", "StandaloneStory", "StandaloneGuild",
+                 "StandaloneGuildBattle", "StandaloneSeals", "StandaloneSealSynthesis",
+                 "StandaloneMail", "StandaloneNotices"):
         (modules / f"{name}.lua").write_bytes((ROOT / f"runtime/{name}.lua").read_bytes())
     (modules / "PackedStore.lua").write_text('''
 return {new=function(root, json, seed, mkdir, validate)
@@ -71,7 +73,8 @@ end}
     (modules / "StandaloneBootstrap.lua").write_text(bootstrap, encoding="utf-8")
     seed = tmp_path / "seed.json"
     seed.write_text(json.dumps({"actor": {"uin": 10001, "name": "单机 ]=] 玩家"},
-                               "items": [], "large": 9223372036854775806}, ensure_ascii=False), encoding="utf-8")
+                               "items": [], "cards": [], "badges": [], "storyList": [],
+                               "large": 9223372036854775806}, ensure_ascii=False), encoding="utf-8")
     root = tmp_path / "profile"
     (root / "StarfallStandalone/diagnostics").mkdir(parents=True)
     prelude = '''

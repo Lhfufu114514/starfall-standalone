@@ -163,8 +163,18 @@ def test_real_ledger_distinguishes_scope_and_historical_artefacts():
     records = {item["id"]: item for item in data["evidence"]}
     assert features["RUN-02"]["device"]["outcome"] == "verified"
     assert features["RUN-06"]["device"]["records"] == ["members-device"]
-    for identity in ("GAME-01", "GAME-02", "GAME-03"):
+    for identity in ("GAME-01", "GAME-02"):
         assert features[identity]["implementation"] == "planned"
+    for identity in ("GAME-03", "GAME-05", "GAME-06", "GAME-07"):
+        assert features[identity]["implementation"] == "available"
+        assert features[identity]["host"]["records"] == ["systems-host"]
+        assert features[identity]["device"]["records"] == ["systems-device"]
+    assert features["GAME-08"]["implementation"] == "available"
+    assert features["GAME-08"]["host"]["records"] == ["systems-host"]
+    assert features["GAME-08"]["device"]["records"] == ["seal-device"]
+    assert features["GAME-09"]["implementation"] == "available"
+    assert features["GAME-09"]["host"]["records"] == ["mail-host"]
+    assert features["GAME-09"]["device"]["records"] == ["mail-device"]
     assert records["mumu-navigation"]["result"] == "verified"
     assert records["mumu-early"]["result"] == "withdrawn"
     assert records["migration-build"]["kind"] == "build"

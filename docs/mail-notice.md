@@ -1,58 +1,61 @@
 # 邮件、公告与兑换码
 
-跟进 [#45](https://github.com/luckyking232/starfall-standalone/issues/45) 的 T19。邮件读写在本地存档内完成，附件统一走 T03 钱包；公告与兑换码没有原版协议，这里只提供本地数据入口。
+T19 对应 [Issue #45](https://github.com/luckyking232/starfall-standalone/issues/45) 和 [PR #47](https://github.com/luckyking232/starfall-standalone/pull/47)。邮件与兑换记录跟随当前存档，公告使用包内文字。正式新档保留 3 级、1,500 欧泊和 80 理性，不预发样例邮件。旧档首次打开空邮箱不会补发物品。
 
-## 消息面
+## 玩家入口
 
-| 原版消息 | 行为 |
-| --- | --- |
-| `GetAllMailsReq` | 返回 `mailSeq` 与当前未过期邮件；`mailSeq` 在标已读、领取、删除、新建时递增 |
-| `MarkMailReadReq` | 首次标记已读并递增序号，重复调用返回原结果 |
-| `FetchMailAttachmentReq` | `mailUid>0` 单领，`mailUid=0` 全领；只领未过期且未领取的附件 |
-| `DeleteMailReq` | 可删除且附件已领取（或没有附件）才能删除 |
-| `UseExchangeCodeReq` | 离线固定集合，比较时忽略大小写，同一存档只能使用一次 |
+- **邮件**　点主页右上方的信封。打开一封信会标为已读，有附件时可以单领或点「领取全部邮件」。主页红点表示仍有可领取的附件。无附件的普通信可以直接删除。单机版保留未领取的附件，即使点了删除确认也要先领取。标记为不可删除的信没有删除按钮。
+- **公告**　登录页右下角菜单的「游戏公告」显示本机说明。主页点公告图标可查看「星落单机版」和「存档与邮件」。沿用原版的公告已读偏好，同一 UIN 的存档共用该偏好。它不影响邮件、物品或兑换次数。
+- **兑换码**　点主页左上角个人资料，再点左下角票券图标。以下三个码只供单机版使用，忽略大小写，每份存档每码可用一次。有效兑换直接进入钱包，失败不会消耗次数。
 
-写入口都经 `Bootstrap` 的 `write` 注册：`draft`、`request`、`session`、`allocate`、`now` 与原事务回执语义一致。附件发放与邮件状态在同一笔 `session:transact` 中提交，失败回滚。
+| 本地兑换码 | 物品 | 数量 |
+| --- | --- | ---: |
+| `STARFALL` | 欧泊 | 1,500 |
+| `GIRLCAFE` | 金币 | 5,000 |
+| `CAFE2026` | 理性 | 60 |
 
-`mailSeq=0` 在原客户端表示全量拉取；旧的 `emptyReads` 里恒返回空列表的 `GetAllMailsReq`/`GetAllNoticesReq` 已从 `StandaloneBootstrap.lua` 移除，改由本模块应答。
+## 发信与保存
 
-## 存档字段
+在已有的写事务内使用 [Mail.send](../runtime/StandaloneMail.lua)，传入事务草稿、信件、统一时钟的当前秒数以及组合运行时提供的 JSON 编解码器。附件只支持普通物品，格式为 `1:物品编号:数量`，多项用 `|` 分隔。发送方负责在同一事务记录自己的发奖资格，失败须把错误返回给事务。示例不会在新建存档时自动执行。
 
-`profile.mail` 随新档种子写入，旧档没有该字段时按空邮件处理，首次写入时创建。
-
+```lua
+local uid, reason = shared.mail.send(draft, {
+  title = "探险补给",
+  content = "附件可在邮箱中领取。",
+  attachment = "1:21000001:30|1:21000003:120",
+  expireStamp = now + 86400,
+  canDelete = true,
+}, now, json)
+if not uid then return nil, reason end
 ```
-{ schema = 1, mailSeq = 3, nextUid = 4, usedCodes = {}, mails = { ... } }
-```
 
-每封邮件保存 `mailUid`、`globalSeq`、`sendStamp`、`expireStamp` 以及可选的 `identify`、`title`、`senderName`、`content`、`attachment`、`canDelete`、`fetched`、`read`、`cliParse`、`canPrior` 和三个 params 数组。`attachment` 是 `type:itemId:count` 用 `|` 拼成的串，与客户端读到的 `ItemTuple` 形式一致。
+- 可选的 `profile.mail` 含 `schema=1`、`mailSeq`、`nextUid`、`mails` 和 `usedCodes`。首次发信或有效兑换初始化邮箱。删除后不会复用 UID。通过统一收发提交的发信事务会刷新当前档的邮件缓存。
+- `expireStamp=0` 表示永久。正数为绝对到期秒，和统一时钟已结算的最大时间比较。达到该秒就从可见列表移除并拒绝读取、领取和删除。原始记录留在存档中，设备回拨不能恢复已经结算的过期权益。到期时更新原窗口列表并退出已失效的详情。
+- `GetAllMailsReq` 返回当前未过期的完整列表。原版 `MailService` 会替换缓存。`MarkMailReadReq` 标记一封已读，`DeleteMailReq` 逐封校验，`FetchMailAttachmentReq` 仅接受整数 UID，0 为全领。领取同时写入 `read` 和 `fetched`。
+- 附件和 `UseExchangeCodeReq` 统一调用 [Wallet.apply 和 Wallet.rewardTuples](../runtime/StandaloneWallet.lua)。按同一库存栈合并永久物品，转换为原协议的 `DropTuple`，超出协议数量上限时整单回滚。全领只提交一次，先推送钱包变更，再显示奖励。兑换成功后重绘个人资料页的物资栏。
+- 登录公告和主页公告是两个入口。[本地适配](../runtime/StandaloneNotices.lua)分别调用原版登录窗口消息和 `NoticeService.GetAllMailsRsp`，正文使用原版字符串编码。没有新增公告协议，也不调用 HTTP。主页静默请求在下一帧交付，确保原功能队列可以结束。
 
-## 新档种子
+## 复测
 
-`config/local-seed.json` 写入三封邮件：
-
-- 欢迎信：未读、不可删除，附件 `1:21000001:1500|1:21000004:80`（欧泊、理性）
-- 使用说明：未读、可删除、无附件
-- 过期礼物：`expireStamp=1`，列表不返回，也不能领取
-
-这些邮件只用于本轮本地验证，不代表原版运营邮件内容。
-
-## 公告与兑换码
-
-- 公告没有对应的 protobuf 消息；原客户端 `NoticeService` 用 HTTP 读取结构化公告。本模块把 `NoticeService.GetAllNoticesReq` 指向本地的 `GetAllMailsRsp(Mail.notices(), ...)`，返回值形状与原服务一致：`normals` 两条、`drafts` 空。
-- 兑换码目前是模块内固定集合 `STARFALL` / `GIRLCAFE` / `CAFE2026`，按 `1:itemId:count` 的附件串发放；没有从服务端兑换。
-- `UseExchangeCodeReq` 是协议内消息（原「兑换码」输入框），本轮按离线集合应答并记录 `usedCodes`。
-
-## 错误码
-
-`StandaloneBootstrap.lua` 的 `storageMessages` 新增了 `MAIL_NOT_EXIST`、`MAIL_EXPIRED`、`MAIL_ALREADY_FETCHED`、`MAIL_NO_ATTACHMENT`、`MAIL_NOT_FETCHED`、`MAIL_CANNOT_DELETE`、`MAIL_UID_EXHAUSTED`、`INVALID_MAIL`、`EXCHANGE_CODE_INVALID`、`EXCHANGE_CODE_USED` 的中文说明。
-
-## 验证
+按[构建手册](build.md)运行 `python -m tools.prepare_resources`，在仓库根目录执行以下命令。
 
 ```sh
-python -m pytest -q tests/test_packed_runtime.py tests/test_packed_store.py
-python -m pytest -q tests/test_runtime.py
+python -m pytest -q -rs tests/test_packed_runtime.py tests/test_mail_client.py tests/test_notices.py
 ```
 
-`tests/lua/mail_test.lua` 覆盖：过期过滤、已读幂等、单领/全领、已领、无附件、删除约束、兑换码大小写/重复/未知、`Mail.send` 新建与非法附件、`Mail.valid` 拒绝重复 UID。该用例已加入 `tests/test_packed_runtime.py` 的模块测试参数。
+[独立回归](../tests/lua/mail_test.lua)覆盖旧档、无效 UID、附件解析、过期边界和合并数量溢出。[原版窗口回归](../tests/lua/mail_client_test.lua)使用 D415 消息定义、原服务、钱包、邮件与兑换窗口，替代界面控件、动画和文件系统故障。模拟全领写入中断时，领取标志和余额都不变。重试、连续点击和请求重送均不重复发奖。覆盖选中邮件过期、最后一封到期、时钟回拨、换档和进程重开。[公告测试](../tests/lua/notices_test.lua)覆盖登录、主页、红点、关闭与静默队列，出现 HTTP 调用即失败。缺少原版参考文件的环境会跳过相应客户端用例。
 
-**证据等级**：服务端跑通（Lua 模块单测 + 既有运行时回归）。尚未做原版客户端窗口验证或真机复测；公告入口和兑换码界面的最终表现仍待实机确认。
+## 2026-12-15 断网设备验收
+
+MuMu Android 15 专用实例无 IPv4 或 IPv6 路由。先在 26 号隔离档检查界面，再覆盖安装同签名修订包，重开 26 号档，按正式入口新建 27 号档。28 号隔离档用于在窗口内等待邮件自然到期。未修改系统时钟。
+
+| 场景 | 设备结果 |
+| --- | --- |
+| 登录和主页公告 | 登录菜单可读本地说明。主页自动弹出和手动进入均可切换两条公告，关闭后能继续操作。 |
+| 26 号档邮件 | 预置 5 封，1 封过期，列表显示 4 封。单领 20 欧泊后可删除该信，全领 30 和 50 欧泊显示一项 80，另有 120 金币。欧泊 1500 → 1600，金币 5000 → 5120。未读无附件信未被全领标为已读，主页附件红点消失。 |
+| 消耗和恢复 | 成员从 1 级升到 2 级，金币 5120 → 5020。重新登录后已删除的信没有恢复，已领附件不能再领。 |
+| 个人资料与兑换码 | 首轮发现关闭奖励页后个人资料仍显示旧余额。修订后金币从 5020 更新到 10020，理性从 84 更新到 144，均无需离开资料页。再次输入已用码只显示“兑换码已使用”。 |
+| 新档与隔离 | 27 号新档 3 级，邮箱为空，初始 1500 欧泊、5000 金币、80 理性。在 26 号使用过的 STARFALL 仍可于 27 号兑换一次。奖励页关闭后个人资料显示 3000 欧泊，26 号档仍为 3100。 |
+| 28 号档过期 | 在未领取的 20 欧泊邮件详情停留，达到截止秒后列表从 4 封变成 3 封，旧详情与领取按钮消失。连续点击全领后只入账剩余 80 欧泊和 120 金币，余额为 1580 和 5120。 |
+
+测试邮件仅用于验收，后续玩法通过上述接口按各自条件发信。正式包没有新增在线服务。全领写盘故障和时钟回拨在宿主受控测试中验证。

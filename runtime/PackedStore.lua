@@ -64,6 +64,13 @@ end
 
 local function highestUid(profile)
   local highest = highestCardUid(profile)
+  if type(profile.badges) == "table" then
+    for _, badge in ipairs(profile.badges) do
+      if type(badge) == "table" and isCounter(badge.badgeUid) then
+        highest = math.max(highest, badge.badgeUid)
+      end
+    end
+  end
   if type(profile.items) == "table" then
     for _, item in ipairs(profile.items) do
       if type(item) == "table" then

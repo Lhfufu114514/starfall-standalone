@@ -342,21 +342,25 @@ function SimpleCopy(source)
   return result
 end
 function MergeTable(target, source)
-  for key, value in pairs(source) do target[key] = value end
+  for key, value in pairs(source) do
+    local found = target[key]
+    if found then
+      found.value = found.value + value.value
+      found.valuePer = found.valuePer + value.valuePer
+    else target[key] = value end
+  end
+end
+function table.getLen(tbl)
+  local n = 0
+  for _ in pairs(tbl) do n=n+1 end
+  return n
 end
 function Split(value, separator)
   local result = {}
   for part in (value .. separator):gmatch("(.-)" .. separator) do result[#result + 1] = part end
   return result
 end
-function GetAddAttrList(source)
-  local result = {}
-  for _, attr in ipairs(source or {}) do
-    local value, id, percent = table.unpack(Split(attr, ":"))
-    result[tonumber(id)] = {value = tonumber(value), valuePer = tonumber(percent)}
-  end
-  return result
-end
+GetAddAttrList = dofile("tests/lua/host_attributes.lua")
 function table.contain(list, value)
   for _, candidate in pairs(list) do if candidate == value then return true end end
   return false
@@ -371,7 +375,14 @@ OprRecordUtil = {Clear = function() end}
 FriendData = {InitFriendData = function() end}
 AbyssExploreData = {SetManorInfo = function() end}
 DailyTaskData = {InitTaskData = function() end}
-SealData = {UpdateSealInfo = function() end}
+function table.clear(t) for k in pairs(t) do t[k]=nil end end
+function table.keyof(t, value, field)
+  for k, v in pairs(t) do
+    if (field and v[field] or v) == value then return k end
+  end
+end
+SealData = originalRequire("SealData")
+SealMgr = originalRequire("SealMgr")
 function ld(_, callback) if callback then callback() end end
 for _, name in ipairs({"LoadSensitiveWord", "Land_LandByName", "Land_LandTestByName"}) do
   package.loaded[name] = true
@@ -832,6 +843,15 @@ elseif case == "packed-calendar-cutover" or case == "packed-calendar-legacy" the
     drain()
     assert(coins() == 1300 and doc().profile.actor.energy.curBuyTimes == 1)
   end
+elseif case:match("^packed%-seals") then
+  assert(loadfile(root .. "/tests/lua/seals_test.lua"))(case, loginWindow, menu, drain, bridgePath, read, waiter, windows)
+elseif case:match("^packed%-growth") then
+  assert(loadfile(root .. "/tests/lua/growth_test.lua"))(case, loginWindow, menu, drain, bridgePath, read, waiter, windows)
+elseif case == "packed-mail" or case == "packed-mail-restart" then
+  assert(loadfile(root .. "/tests/lua/mail_client_test.lua"))(
+    case, loginWindow, menu, drain, bridgePath, read, waiter, userWarnings, activeUpdates)
+elseif case == "packed-story" or case == "packed-story-restart" then
+  assert(loadfile(root .. "/tests/lua/story_test.lua"))("packed", case, loginWindow, menu, drain, bridgePath, read, waiter)
 elseif case == "packed-roster" or case == "packed-roster-restart" then
   local first = case == "packed-roster"
   for _, name in ipairs({"TeamData", "TeamService", "FormationData", "FormationService", "BattleService"}) do

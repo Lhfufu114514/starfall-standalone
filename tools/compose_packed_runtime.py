@@ -47,7 +47,9 @@ def compose(runtime: Path, seed: Path) -> bytes:
                ("StandaloneJson", "StandaloneItems", "PackedStore", "StandaloneWallet", "StandaloneEnergy",
                 "StandaloneClock", "StandaloneBootstrap",
                 "StandaloneSlots", "StandaloneSaveMenu", "StandaloneSaveView", "StandaloneMembers", "StandaloneTeams",
-                "StandaloneMail")}
+                "StandaloneGrowth", "StandaloneBadges", "StandaloneStory", "StandaloneGuild",
+                "StandaloneGuildBattle", "StandaloneSeals", "StandaloneSealSynthesis",
+                "StandaloneMail", "StandaloneNotices")}
     def module(name: str) -> str:
         return "(function()\n" + sources[name] + "\nend)()"
     source = '''local root = CS.UnityEngine.Application.persistentDataPath
@@ -82,9 +84,21 @@ local ok, failure = xpcall(function()
     source += "  local Members = " + module("StandaloneMembers") + "\n"
     source += "  local Teams = " + module("StandaloneTeams") + "\n"
     source += "  local Mail = " + module("StandaloneMail") + "\n"
+    source += "  local Notices = " + module("StandaloneNotices") + "\n"
+    source += "  local Growth = " + module("StandaloneGrowth") + "\n"
+    source += "  local Badges = " + module("StandaloneBadges") + "\n"
+    source += "  local Story = " + module("StandaloneStory") + "\n"
+    source += "  local Guild = " + module("StandaloneGuild") + "\n"
+    source += "  local GuildBattle = " + module("StandaloneGuildBattle") + "\n"
+    source += "  local Seals = " + module("StandaloneSeals") + "\n"
+    source += "  local Synthesis = " + module("StandaloneSealSynthesis") + "\n"
     source += '''  local function validate(profile)
     return Bootstrap.validProfile(profile, json) and Members.valid(profile, json) and Teams.valid(profile, json)
-      and Items.valid(profile, json) and Energy.valid(profile, json) and Mail.valid(profile, json)
+      and Items.valid(profile, json) and Energy.valid(profile, json)
+      and Growth.valid(profile, json) and Badges.valid(profile, json)
+      and Story.valid(profile, json) and Guild.valid(profile, json)
+      and GuildBattle.valid(profile, json) and Seals.valid(profile, json)
+      and Mail.valid(profile, json)
   end
   local function factory(id)
     return Store.new(root, json, seed, mkdir, validate, Bootstrap.migrateLegacy, id)
@@ -94,8 +108,13 @@ local ok, failure = xpcall(function()
   -- T04: one calendar shared by every system: the instance answers "what time
   -- is it" and the module turns that single reading into the period keys.
   local shared = {items=Items, wallet=Wallet, energy=Energy, clock=clock, clockModule=Clock,
-    limits={[Energy.ENERGY_ITEM]=Energy.overflow}, mail=Mail}
-  Bootstrap.install(factory(1), trace, Menu.new(slots, View, trace), json, {Members, Teams, Wallet, Energy, Mail}, shared)
+    mail=Mail, notices=Notices,
+    growth=Growth, members=Members, teams=Teams, badges=Badges, badgeRules=Badges.localRules,
+    story=Story, guild=Guild, seals=Seals, sealSynthesis=Synthesis, sealRules=Synthesis.localRules,
+    limits={[Energy.ENERGY_ITEM]=Energy.overflow}}
+  shared.card = function(profile, id) return Growth.card(profile, id, shared) end
+  Bootstrap.install(factory(1), trace, Menu.new(slots, View, trace), json,
+    {Members, Teams, Wallet, Energy, Growth, Badges, Story, Guild, GuildBattle, Seals, Mail}, shared)
 end, debug.traceback)
 if not ok then
   trace("entry-error " .. tostring(failure))

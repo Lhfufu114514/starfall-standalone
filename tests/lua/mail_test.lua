@@ -64,7 +64,7 @@ local function harness(p)
   return replies
 end
 
--- 1. The seed mailbox is valid and hides the expired letter from the list.
+-- The test-only mailbox is valid and hides the expired letter from the list.
 local p = profile()
 assert(Mail.valid(p, json), "seed mailbox validates")
 local replies = harness(p)
@@ -111,6 +111,7 @@ equal(#all.fetchedUidLst, 0, "nothing left to claim")
 equal(#all.items, 0, "nothing left to drop")
 local second = profile()
 second.mail.mails[4] = mail(4, "1:21000003:5000")
+second.mail.mailSeq, second.mail.nextUid = 4, 5
 local replies2 = harness(second)
 local claimed2 = assert(replies2.FetchMailAttachmentReq({mailUid = 0}))
 equal(#claimed2.fetchedUidLst, 2, "claim all count")
@@ -173,5 +174,62 @@ assert(not Mail.valid(broken, json), "duplicate uid rejected")
 broken = profile()
 broken.mail.usedCodes = "STARFALL"
 assert(not Mail.valid(broken, json), "non-array codes rejected")
+
+-- Old slots have neither a mailbox nor a redemption list. Viewing the inbox,
+-- or failing an operation, must not add mail or a redemption record.
+local function oldSlot()
+  return json.decode('{"actor":{"uin":10001,"level":3},"items":[]}')
+end
+local old = oldSlot()
+local legacy = harness(old)
+equal(#legacy.GetAllMailsReq({}).mails, 0)
+equal(#legacy.FetchMailAttachmentReq({mailUid=0}).items, 0)
+equal(select(2, legacy.UseExchangeCodeReq({code="UNKNOWN"})), "EXCHANGE_CODE_INVALID")
+assert(not old.mail)
+for _, text in ipairs({"bad", "|", "1:21000001:20|", "|1:21000001:20",
+    "1:21000001:20||1:21000001:20", "1:21000001:0", "1:21000001:2147483648"}) do
+  assert(not Mail.send(old, {attachment=text}, NOW))
+  assert(not old.mail)
+end
+assert(Mail.send(old, {attachment="1:21000001:20|1:21000003:40"}, NOW) == 1)
+assert(Mail.send(old, {attachment="1:21000001:60"}, NOW) == 2)
+assert(Mail.valid(old, json))
+for _, req in ipairs({{}, {mailUid="1"}, {mailUid=-1}, {mailUid=false}, {mailUid=0.5}}) do
+  equal(select(2, legacy.FetchMailAttachmentReq(req)), "INVALID_MAIL")
+end
+assert(#old.items == 0 and not old.mail.mails[1].read)
+local batch = assert(legacy.FetchMailAttachmentReq({mailUid=0}))
+equal(#batch.items, 2)
+equal(batch.items[1].item.count, 80)
+equal(batch.items[2].item.count, 40)
+for _, row in ipairs(old.mail.mails) do assert(row.read and row.fetched) end
+assert(legacy.DeleteMailReq({mailUid=1}))
+assert(legacy.DeleteMailReq({mailUid=2}))
+assert(Mail.valid(old, json) and json.isArray(old.mail.mails))
+assert(Mail.send(old, {attachment="1:21000003:1"}, NOW) == 3)
+
+-- Each line fits int32 but the merged reward does not. The failed batch
+-- cannot change even the first letter or any part of the balance.
+local large = oldSlot()
+assert(Mail.send(large, {attachment="1:21000001:2147483647"}, NOW))
+assert(Mail.send(large, {attachment="1:21000001:1"}, NOW))
+local before = json.encode(large)
+equal(select(2, harness(large).FetchMailAttachmentReq({mailUid=0})), "ITEM_OVERFLOW")
+equal(json.encode(large), before)
+
+local timed = oldSlot()
+assert(Mail.send(timed, {attachment="1:21000003:7", expireStamp=NOW+1}, NOW))
+local expiry = harness(timed)
+equal(Mail.deadline(timed), NOW+1)
+equal(#expiry.GetAllMailsReq({}).mails, 1)
+for _, offset in ipairs({1,2}) do
+  local at = NOW + offset
+  equal(#expiry.GetAllMailsReq({}, {now=at}).mails, 0)
+  timed.clock = {seen=at}
+  equal(#expiry.GetAllMailsReq({}).mails, 0)
+  equal(select(2, expiry.FetchMailAttachmentReq({mailUid=1})), "MAIL_EXPIRED")
+  equal(select(2, expiry.DeleteMailReq({mailUid=1})), "MAIL_EXPIRED")
+  equal(Mail.deadline(timed), math.maxinteger)
+end
 
 print("MAIL_OK")

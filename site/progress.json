@@ -1,13 +1,52 @@
 {
   "schema_version": 1,
-  "as_of": "2026-12-14",
+  "as_of": "2026-12-15",
   "milestone": {
-    "summary": "登录时选择存档，进入原版主页后可查看成员、编队和使用理性窗口。MuMu 已断网验证恢复倒计时、道具补充、欧泊购买、切档和冷启动。",
-    "boundary": "普通队伍预设和主线战斗分别验收。开战、结算、招募、完整角色养成及其他业务系统待开发。",
+    "summary": "成员养成、徽章、刻印、事迹与本地 NPC 探险队已接入存档。MuMu 断网实测邮件单领和全领、登录与主页公告及单机兑换码。",
+    "boundary": "普通新档保留 3 级。探险队、徽章、刻印和主刻印分别需 12、15、30、40 级。实测使用独立验收档。主线战斗、正常账号升级和招募仍待接入。",
     "resource_version": "A162.D415.O170.V6",
     "package_name": "dev.fallstar.standalone"
   },
   "evidence": [
+    {
+      "id": "systems-host",
+      "kind": "host",
+      "result": "verified",
+      "title": "成员、徽章、图鉴与本地探险队",
+      "date": "2026-12-15",
+      "summary": "原配置与存档测试覆盖角色成长、144 种徽章、120 种刻印、图鉴和本地组织，探险队以受控战斗末帧验证结算。",
+      "details": [
+        "覆盖突破后继续提升、重复请求、主副属性互斥、重构中断和图鉴奖励。",
+        "图鉴同批四份奖励合并为一项欧泊 ×80。刻印覆盖同职介共享、合成、强化、打磨与切档。",
+        "宿主验证包含战斗准备和受控终局，不能据此推断全部设备或赛季均可完成。"
+      ],
+      "links": [{"label": "四项验收记录", "url": "https://github.com/luckyking232/starfall-standalone/blob/test/docs/member-systems.md"}]
+    },
+    {
+      "id": "systems-device",
+      "kind": "device",
+      "result": "verified",
+      "title": "MuMu · 四个主页入口",
+      "date": "2026-12-15",
+      "summary": "独立 15 级测试档完成成员提升、穿戴、图鉴领取与激活、加入本机 NPC 队和签到。",
+      "details": [
+        "穿戴后面板攻击从 312 变为 366，四份图鉴奖励共 80 欧泊。",
+        "两次 90 秒演练分别为 12666、18400。保存的站位、榜单和详情一致。",
+        "原有 22 份存档的 44 个主备文件哈希未变。"
+      ],
+      "links": [{"label": "设备范围", "url": "https://github.com/luckyking232/starfall-standalone/blob/test/docs/member-systems.md"}]
+    },
+    {
+      "id":"seal-device", "kind":"device", "result":"verified",
+      "title":"MuMu · 职介刻印与奖励合并", "date":"2026-12-15",
+      "summary":"独立 40 级测试档断网穿戴、替换和卸下异刃刻印，核对两名同职介成员和另一名异职介成员。",
+      "details":[
+        "穿戴攻击加 60 后，菲尼斯 118 → 178，诺玛 135 → 195，蒂娜仍为 37。",
+        "四名成员图鉴首次领奖只显示一个欧泊图标和 80，余额 1500 → 1580。",
+        "完成打磨、普通与幸运合成，强停重开后保留青铜 16 级与三个刻印。三人演练合计 41009。"
+      ],
+      "links":[{"label":"刻印与设备记录","url":"https://github.com/luckyking232/starfall-standalone/blob/test/docs/seals.md"}]
+    },
     {
       "id": "wallet-host",
       "kind": "host",
@@ -459,6 +498,26 @@
           "url": "https://github.com/luckyking232/starfall-standalone/actions/runs/48939123774"
         }
       ]
+    },
+    {
+      "id": "mail-host", "kind": "host", "result": "verified", "date": "2026-12-15",
+      "title": "邮箱事务、原版窗口与本地公告",
+      "summary": "通过 D415 原版服务、消息往返、写盘中断、跨档和过期回归。",
+      "details": [
+        "实测全领提交中断不发奖，重送和双击只入账一次。选中的邮件过期后清除旧详情，回拨不再开放。",
+        "验证原版登录和主页公告回调、静默队列、兑换窗口和三种单机码。控件和动画由宿主替代。"
+      ],
+      "links": [{"label":"T19 测试与边界","url":"https://github.com/luckyking232/starfall-standalone/blob/test/docs/mail-notice.md"}]
+    },
+    {
+      "id": "mail-device", "kind": "device", "result": "verified", "date": "2026-12-15",
+      "title": "MuMu 断网邮箱与兑换实测",
+      "summary": "登录公告与主页公告可打开和关闭。单领后删除，再全领同类附件，核对红点及钱包。",
+      "details": [
+        "独立档中两封信的 30 和 50 欧泊合并显示为 80，另有 120 金币。领取后用 100 金币提升成员。",
+        "个人资料入口使用单机码，重试同一码没有重复入账。测试邮件不随正式新档发放。"
+      ],
+      "links": [{"label":"T19 验收记录","url":"https://github.com/luckyking232/starfall-standalone/blob/test/docs/mail-notice.md"}]
     }
   ],
   "features": [
@@ -766,7 +825,7 @@
       "id": "GAME-01",
       "area": "combat",
       "implementation": "planned",
-      "title": "关卡与战斗",
+      "title": "主线关卡与战斗",
       "summary": "待接通从备战到实际开战、胜负结算、奖励发放和存档恢复的流程。",
       "keywords": [
         "关卡",
@@ -815,9 +874,9 @@
     {
       "id": "GAME-03",
       "area": "growth",
-      "implementation": "planned",
-      "title": "完整角色养成",
-      "summary": "待实现角色升级、技能、突破和相关状态更新。",
+      "implementation": "available",
+      "title": "成员提升与衣装",
+      "summary": "按实际材料提升等级、技能、突破和觉醒，并保存已获得的衣装与选择。",
       "keywords": [
         "养成",
         "突破",
@@ -825,17 +884,57 @@
         "升级",
         "角色详情"
       ],
-      "boundary": "普通角色详情已在主页基座实点。培养操作需覆盖消耗、业务状态、界面更新和重启。",
+      "boundary": "招募来源和完整主线交接另验。",
       "host": {
-        "outcome": "pending",
-        "summary": "待实现后加入宿主回归。",
-        "records": []
+        "outcome": "verified",
+        "summary": "单击、长按、突破、技能、觉醒、衣装与重启测试通过。",
+        "records": ["systems-host"]
       },
       "device": {
-        "outcome": "pending",
-        "summary": "待实点升级、技能与突破操作。",
-        "records": []
+        "outcome": "verified",
+        "summary": "实点提升、普攻升级、二星觉醒和换装，核对消耗与图鉴节点联动。",
+        "records": ["systems-device"]
       }
+    },
+    {
+      "id": "GAME-05", "area": "growth", "implementation": "available",
+      "title": "徽章", "summary": "徽章箱、穿脱、升级、锁定、重构和分解。",
+      "keywords": ["T11", "徽章", "词条", "装备"],
+      "boundary": "抽取权重、强化与重构采用列明的本地规则，普通新档没有额外徽章。",
+      "host": {"outcome":"verified","summary":"验证全表、重送和跨进程重构。","records":["systems-host"]},
+      "device": {"outcome":"verified","summary":"实点穿戴、强化至 12 级、重构预览中断恢复与确认替换。","records":["systems-device"]}
+    },
+    {
+      "id": "GAME-06", "area": "growth", "implementation": "available",
+      "title": "事迹与图鉴", "summary": "已获得的条目、回看、音乐收藏、领奖和图鉴成长。",
+      "keywords": ["T24", "事迹", "图鉴", "音乐", "CG"],
+      "boundary": "只展示已获内容，主线、深渊及活动来源分开接入。",
+      "host": {"outcome":"verified","summary":"验证可见成员奖励、成长节点、曲目顺序和冷启。","records":["systems-host"]},
+      "device": {"outcome":"verified","summary":"四份奖励入账，首节点显示攻击加 2。实点切歌、收藏和播放顺序调整。","records":["systems-device"]}
+    },
+    {
+      "id": "GAME-07", "area": "other", "implementation": "available",
+      "title": "单机探险队", "summary": "本地 NPC 组织、管理、馈礼、演练和会战。",
+      "keywords": ["T41", "探险队", "公会", "NPC", "会战"],
+      "boundary": "不连接真人，排名使用本机记录。会战未在挑战期实机验证。",
+      "host": {"outcome":"verified","summary":"验证组织权限、签到、战斗初始化和受控结果。","records":["systems-host"]},
+      "device": {"outcome":"verified","summary":"加入本地 NPC 队、领取馈礼，完成无属性演练，查看榜单与伤害明细。","records":["systems-device"]}
+    },
+    {
+      "id": "GAME-08", "area": "growth", "implementation": "available",
+      "title": "职介刻印与主刻印", "summary": "同职介共享三孔，支持替换、卸下、普通与幸运合成、强化及打磨。",
+      "keywords": ["T12", "刻印", "主刻印", "合成", "打磨"],
+      "boundary": "刻印 30 级、主刻印 40 级，增幅保持关闭。材料副本与商店另验。",
+      "host": {"outcome":"verified","summary":"核对 120 个刻印定义、四个职介成长表、同职介成员刷新和演练属性。","records":["systems-host"]},
+      "device": {"outcome":"verified","summary":"实测穿脱与替换、同职介加成、合成、打磨、冷启恢复和演练。","records":["seal-device"]}
+    },
+    {
+      "id": "GAME-09", "area": "other", "implementation": "available",
+      "title": "邮件、公告与兑换码", "summary": "存档内收信、领取附件、删除、离线公告与单机兑换。",
+      "keywords": ["T19","邮箱","邮件","公告","兑换码","礼品码"],
+      "boundary": "仅处理本机邮件和单机兑换码。各玩法的发信条件随对应系统接入。",
+      "host": {"outcome":"verified","summary":"核对原版消息、写盘中断、时间边界、切档和重送。","records":["mail-host"]},
+      "device": {"outcome":"verified","summary":"核对两个公告入口、邮件红点、领取、删除与单机兑换。","records":["mail-device"]}
     },
     {
       "id": "GAME-04",

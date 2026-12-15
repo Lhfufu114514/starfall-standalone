@@ -34,12 +34,21 @@
 local change, code = shared.wallet.apply(draft, costs, grants, shared, allocate, now)
 if not change then return nil, code end
 -- 随后在同一草稿写入业务限次、进度或成员。任一步失败都要返回 nil 和错误码。
--- change.spent 与 change.granted 是本次扣发的明细，可用于构造业务回执。
+-- 需要返回 ItemTuple 奖励时，在提交前汇总本笔发放明细。
+local rewards, reason = shared.wallet.rewardTuples(change)
+if not rewards then return nil, reason end
+return {rewards=rewards}
 ```
 
 每个元组都含 `tupleType=ProtoEnum.TUPLE_TYPE.ITEM`、`itemId` 和正整数 `count`。消耗可以指定 `uid`，发放可以指定未来的 `expireStamp`。发放不接受外部指定实例号。新增实例通过事务分配器取号。多笔需求先按已有库存预留，本笔产物不能抵扣成本。未知物品、错误类型、余额不足、过期、数量溢出、已登记的上限或取号失败都会拒绝整笔操作。配置中的 `mail_limit` 不作为背包上限。
 
 同一会话内重送使用原消息序号和原参数。需要跨会话恢复的业务应保存稳定的业务键和结果，重开后按键查回执。随机结果与进度一起提交，重试不得重新抽取。不要单独写存档、在事务内发通知或把普通客户端请求开放为发奖接口。
+
+### 同批奖励的显示
+
+`change.spent` 和 `change.granted` 保留逐条扣发明细。`shared.wallet.rewardTuples(change)` 只读取本笔实际发放结果，按首次出现的顺序生成新的 `ItemTuple` 列表，不再发放或修改余额。相同物品进入同一个永久堆叠时合并数量，中间穿插其他物品也能合并。不同 UID、限时物品分别保留。徽章箱直接返回独立的徽章实例，每枚保留自己的 UID。探险队战任务等需要 `DropTuple` 的回包在汇总后再为每一行包装 `item`。
+
+库存的 `ItemInfo.count` 为有符号 64 位，弹窗的 `ItemTuple.count` 为有符号 32 位。需要回包时，若单行合计超过 2,147,483,647，汇总返回 `nil, "ITEM_OVERFLOW"`。调用者在同一事务内返回该错误，整笔扣发和领奖标记一并回滚。仅写库存的操作沿用原有范围。
 
 ## 计时与扣费
 
