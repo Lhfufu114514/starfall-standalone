@@ -11,7 +11,7 @@ from tools.toolchain import lua_command
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("name", ["clock", "items", "wallet", "energy"])
+@pytest.mark.parametrize("name", ["clock", "items", "wallet", "energy", "mail"])
 def test_economy_modules(name):
     run = subprocess.run([lua_command(), f"tests/lua/{name}_test.lua", "."], cwd=ROOT,
                          capture_output=True, encoding="utf-8", errors="replace", timeout=30)
@@ -56,7 +56,7 @@ def fixture(tmp_path, bootstrap):
     modules.mkdir()
     for name in ("StandaloneJson", "StandaloneItems", "StandaloneClock", "StandaloneSlots", "StandaloneSaveMenu",
                  "StandaloneSaveView", "StandaloneWallet", "StandaloneEnergy", "StandaloneMembers",
-                 "StandaloneTeams"):
+                 "StandaloneTeams", "StandaloneMail"):
         (modules / f"{name}.lua").write_bytes((ROOT / f"runtime/{name}.lua").read_bytes())
     (modules / "PackedStore.lua").write_text('''
 return {new=function(root, json, seed, mkdir, validate)

@@ -168,8 +168,6 @@ local function buildReplies(profile, cards, fashions, dayBoundary)
     GetBattlePassInfoReq = {info = {}},
     PurchaseGetReq = {limitRecord = {}, monthCardDay = {}, monthCardReward = {}, isBought = false},
     GetTaskRefreshStampReq = {refreshStamp = {}},
-    GetAllMailsReq = {mails = {}},
-    GetAllNoticesReq = {normals = {}, drafts = {}},
   }
   for name, response in pairs(emptyReads) do
     replies[name] = function() return response end
@@ -422,6 +420,16 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
     ITEM_UID_EXHAUSTED = "物品编号已达上限",
     ITEM_OVERFLOW = "物品数量超出上限",
     ENERGY_OVERFLOW = "补充后将超出理性存储上限",
+    MAIL_NOT_EXIST = "邮件不存在",
+    MAIL_EXPIRED = "邮件已过期",
+    MAIL_ALREADY_FETCHED = "附件已领取",
+    MAIL_NO_ATTACHMENT = "这封邮件没有附件",
+    MAIL_NOT_FETCHED = "请先领取附件",
+    MAIL_CANNOT_DELETE = "这封邮件不能删除",
+    MAIL_UID_EXHAUSTED = "邮件编号已达上限",
+    INVALID_MAIL = "邮件数据不合法",
+    EXCHANGE_CODE_INVALID = "兑换码无效",
+    EXCHANGE_CODE_USED = "兑换码已使用",
   }
 
   local function localSend(name, request, onResponse, onError, sequence, resend)
@@ -701,6 +709,9 @@ function Bootstrap.install(store, trace, menu, json, modules, shared)
       startLogin()
     end
   end
+  -- T19: notices no longer come from HTTP; the same client response handler
+  -- now receives the local payload.
+  if shared and shared.mail then shared.mail.install(trace) end
   trace("installed")
 end
 

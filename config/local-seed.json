@@ -54,6 +54,29 @@
   "badges": [],
   "teams": [],
   "storyList": [],
+  "mail": {
+    "schema": 1,
+    "mailSeq": 3,
+    "nextUid": 4,
+    "usedCodes": [],
+    "mails": [
+      {"mailUid": 1, "identify": "welcome", "title": "欢迎来到星落", "senderName": "星落单机版",
+        "content": "欢迎来到星落单机版。\n这份存档完全保存在本机。\n请领取附件，开始你的旅程。",
+        "attachment": "1:21000001:1500|1:21000004:80", "sendStamp": 0, "expireStamp": 0,
+        "globalSeq": 1, "canDelete": false, "fetched": false, "read": false, "cliParse": false,
+        "senderParams": [], "titleParams": [], "contentParams": [], "canPrior": false, "extra": ""},
+      {"mailUid": 2, "identify": "tips", "title": "使用说明", "senderName": "星落单机版",
+        "content": "邮件、公告和兑换码都来自本存档本身。\n有附件的邮件可以单领或一键全领。",
+        "attachment": "", "sendStamp": 0, "expireStamp": 0,
+        "globalSeq": 2, "canDelete": true, "fetched": false, "read": false, "cliParse": false,
+        "senderParams": [], "titleParams": [], "contentParams": [], "canPrior": false, "extra": ""},
+      {"mailUid": 3, "identify": "expired", "title": "过期的礼物", "senderName": "星落单机版",
+        "content": "这封邮件已经过期。", "attachment": "1:21000003:5000", "sendStamp": 0,
+        "expireStamp": 1, "globalSeq": 3, "canDelete": true, "fetched": false, "read": false,
+        "cliParse": false, "senderParams": [], "titleParams": [], "contentParams": [],
+        "canPrior": false, "extra": ""}
+    ]
+  },
   "scenes": [
     {"sceneType": 1, "currentChapter": 50000101, "unlocked": true, "inOpenTime": true,
       "currentStage": 50110101, "currentStageOpen": true, "totalPassed": 0, "rewardedChapter": 0}
