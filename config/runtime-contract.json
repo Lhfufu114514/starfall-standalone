@@ -60,6 +60,7 @@
   "identity": {"uin": 10001, "openId": "standalone-local", "name": "单机玩家", "initialAccountLevel": 3},
   "navigationStart": "Direct home entry uses the maximum original level requirement of JUMP_HOME, JUMP_DETAIL and JUMP_BACK. Existing lower-level local profiles are upgraded through compare-and-save while preserving identity, creation time, experience, cards, items and stage progress. This does not grant tutorial rewards or mark stages complete.",
   "wallet": {
+    "clock": "Read the shared clock once at request delivery. Pass context.now to reads and the fifth callback argument now to wallet writes. On migration, the recorded purchase day is a lower bound for the calendar.",
     "batch": "Wallet.apply runs within the active slot transaction. Reserve existing costs, validate grants and limits, then publish the whole item batch with the business result. Never accept client-supplied rewards.",
     "seed": "New slots only. BaseFixed[70010001] supplies 20 item stacks and four members. Existing slots never receive these grants again.",
     "allocator": "Validate the previous card counter before reserving all existing item UIDs. Publish the raised floor on the next successful commit.",

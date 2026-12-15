@@ -20,7 +20,7 @@
 ## 接入和通知
 
 - [Items](../runtime/StandaloneItems.lua) 负责查找、增加、扣除、物品行校验及按实例计算差异。[Wallet](../runtime/StandaloneWallet.lua) 的预检和扣除使用同一份需求分配逻辑。指定 UID 优先，未指定时先消耗即将过期的有效物品，永久物品排在最后。重复需求不会重复占用同一余额。
-- `shared.wallet.check(profile, costs, shared)` 只提供当时的余额提示。提交时仍会重验当前档。消耗、自然恢复、用药和购买都调用 `shared.wallet.apply`。长效与限时物品分别保留 UID。成员、徽章、刻印和衣装由对应领域在同一事务中处理。钱包拒绝非物品元组。
+- `shared.wallet.check(profile, costs, shared, context.now)` 只提供当时的余额提示。提交时仍会重验当前档。消耗、自然恢复、用药和购买都调用 `shared.wallet.apply`。长效与限时物品分别保留 UID。成员、徽章、刻印和衣装由对应领域在同一事务中处理。钱包拒绝非物品元组。
 - 物品变更提交后，先按 `itemUid` 比较原版缓存和已提交数据，发送含修改行、删除 UID 和同步序号的 `SyncItemsRsp`，再发送业务响应。原版购买和兑换回调因此能直接读到当前余额。未变化的查询不会重复写回执。
 - 原版 build 23 的编号表把 1307 和 101307 都写成了 `CheckItemEnoughReq`。离线分发器仅在检测到这一对重复映射时，按原 schema 将响应名校正为 `CheckItemEnoughRsp`。固定输入不变。
 
@@ -29,8 +29,9 @@
 在[当前档事务](profile-transactions.md)的回调中，用已核实的业务配置生成两组物品元组。成本和产物必须分别传入连续数组，纯消耗或纯发奖时另一侧传空数组。两侧同时为空会被拒绝。客户端请求只说明玩家选择，发放内容由本地业务计算。
 
 ```lua
--- 在 write 注册的回调内部。costs 和 grants 均已按业务配置核定。
-local change, code = shared.wallet.apply(draft, costs, grants, shared, allocate)
+-- write 注册的回调依次接收 draft、request、session、allocate、now。
+-- costs 和 grants 均已按业务配置核定。
+local change, code = shared.wallet.apply(draft, costs, grants, shared, allocate, now)
 if not change then return nil, code end
 -- 随后在同一草稿写入业务限次、进度或成员。任一步失败都要返回 nil 和错误码。
 -- change.spent 与 change.granted 是本次扣发的明细，可用于构造业务回执。
@@ -52,6 +53,14 @@ if not change then return nil, code end
 
 [Clock](../runtime/StandaloneClock.lua) 使用可替换的秒级时间源。理性购买按本机时间戳和固定 UTC+8 每日 05:00 分期，与当前登录刷新边界一致。已记录的购买日只向前推进，反拨不会再获一次重置。前后台跨期、冷启和较长离线间隔均在下一次结算时按当前时间计算。活动选期、其他系统的日界、战斗与扫荡扣返、时段补给和商店各自另验。
 
+### 同一次请求如何跨过 05:00
+
+[分发器](../runtime/StandaloneBootstrap.lua) 在开始处理队列中的请求时取一次时间。读处理函数使用 `context.now`，写回调把第五个参数 `now` 传给钱包。到期结算、物品有效期、购买价格、扣发和日历更新都沿用这个时刻。时间不写入请求参数，跨日重送仍能命中原回执。
+
+例如当天已买一次，04:59:59 开始处理的第二次购买按 80 欧泊扣款，回包与存档都记 2 次。即使处理途中已到 05:00，也由下一次计时回调或请求执行重置。05:00:00 才开始处理的购买先重置，按新一天首购的 60 欧泊扣款。
+
+登录和计时结算在原有存档提交中同步写入 `profile.clock` 的日、周、月和时间记录。旧档缺少日历时，如果 `actor.energy.buyDay` 晚于本机当前游戏日，按已记录游戏日的起点恢复日、周、月。保留已购次数，时间走回该日时也不会再次重置。实际物品过期和自然恢复仍使用本次请求时间。
+
 ## 如何复验
 
 按[构建手册](build.md)准备固定输入。四个模块测试由 `tests/test_packed_runtime.py` 纳入 Source checks。使用本机固定原版参考的跨进程测试另行运行。
@@ -60,7 +69,7 @@ if not change then return nil, code end
 python -m tools.prepare_resources
 python -m pytest -q tests/test_packed_runtime.py tests/test_packed_store.py
 python -m pytest -q tests/test_packed_store.py -k wallet_batch
-python -m pytest -q tests/test_runtime.py -k "energy_and_wallet"
+python -m pytest -q tests/test_runtime.py -k "energy_and_wallet or calendar"
 ```
 
 宿主用原版 EnergyService、ActorService、MsgWaiter、协议和配置表，检查余额不足、重复需求、同序号重送、整笔扣除、零余额删除、全量同步、改名、切档、重启、跨日和反拨。物品 UID 超过旧账本、卡牌计数损坏、过期、溢出、耗尽和八档价格另有独立断言。
@@ -93,3 +102,11 @@ MuMu Android 15，飞行模式开，Wi-Fi 和移动数据关，无默认网络�
 1. 登录后理性为 21，在主页把当前档改名为 Wallet21A。窗口显示 21/90，剩余购买 8 次。
 2. 用药后为 81/90，药品从列表和存档同时移除。连续两次购买后依次为 181/90、281/90，欧泊依次为 940、860。
 3. 返回主页后强停应用，断网冷启进入原档。新进程里档名、281/90 理性、860 欧泊和剩余 6 次均保持，三个业务回执逐项相同。另 20 份存档的主备文件仍与本轮升级前一致。
+
+### 2026-12-15 · 共享日历与购买跨日
+
+对应 [#35](https://github.com/luckyking232/starfall-standalone/issues/35) 与 [PR #36](https://github.com/luckyking232/starfall-standalone/pull/36)。
+
+- 宿主用可控时间源模拟请求处理中从 04:59:59 进入 05:00:00。第二笔购买消耗 80 欧泊，回包、原版缓存和存档均记 2 次。下一次请求重置为 0，旧序号重送未再次扣费。05:00 开始的首购消耗 60 欧泊并记 1 次。另测 2027-02-01 周一 05:00，核对日、周、月同步推进和回拨保护。
+- MuMu Android 15 断网同签升级。用旧版 `1d9fa18` 的宿主运行时生成 22 号隔离档，未初始化共享日历，已购 1 次，购买日比模拟器当前游戏日晚一天。登录后共享日历和购买日均为 20803，剩余 7 次。实点购买，欧泊 1,440 → 1,360，理性 190 → 290，剩余 6 次。强停冷启后物品、回执和日历保持一致。原有 21 份存档的 42 个主备文件散列未变。
+- 模拟器未改系统时间。精确到秒的跨界由宿主验证。签名包内 `assets/standalone.lua` 从偏移 128 开始，123,657 字节，SHA-256 为 `d9e50b4c86588147962d889f1fc1f6194764e2f0031f839e32f13ea746b2a66a`。本次开发证书签名 APK 的 SHA-256 为 `c3c8bcaf4c645833365a4bc8d99e4fb074c1f11fd9d3b99438157ba8783c500a`。

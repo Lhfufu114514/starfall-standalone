@@ -131,7 +131,7 @@ end
 
 function Energy.deadline(profile, clock)
   local s = profile.actor.energy
-  local due = (s.buyDay + 1) * 86400 + clock.dayStart - clock.timezone
+  local due = clock:dayStartForKey(s.buyDay + 1)
   if s.nextRecoverStamp > 0 then due = math.min(due, s.nextRecoverStamp) end
   for _, item in ipairs(profile.items) do
     if (item.expireStamp or 0) > 0 then due = math.min(due, item.expireStamp) end
@@ -146,9 +146,10 @@ local function info(profile, items)
     nextRecoverStamp=s.nextRecoverStamp, recoverDoneStamp=s.recoverDoneStamp}
 end
 
-local function exchange(draft, request, shared, allocate)
+local function exchange(draft, request, shared, allocate, now)
   if type(request.items) ~= "table" then return nil, "INVALID_ENERGY_EXCHANGE" end
-  local items, now = shared.items, shared.clock:now()
+  local items = shared.items
+  now = now or shared.clock:now()
   local room = overflow() - items.count(draft.items, ENERGY_ITEM)
   local gain, costs = 0, {}
   for uid, count in pairs(request.items) do
@@ -173,7 +174,7 @@ local function exchange(draft, request, shared, allocate)
   return {}
 end
 
-local function buy(draft, request, shared, allocate)
+local function buy(draft, request, shared, allocate, now)
   if request.timesType ~= 1 then return nil, "INVALID_TIMES_TYPE" end
   local s, count = draft.actor.energy, request.count
   if not integer(count) or count < 1 or count > s.maxBuyTimes - s.curBuyTimes then
@@ -191,7 +192,7 @@ local function buy(draft, request, shared, allocate)
   end
   local items = shared.items
   if gain > overflow() - items.count(draft.items, ENERGY_ITEM) then return nil, "ENERGY_OVERFLOW" end
-  local paid, reason = award(draft, {item(BUY_ITEM, cost)}, gain, shared, allocate)
+  local paid, reason = award(draft, {item(BUY_ITEM, cost)}, gain, shared, allocate, now)
   if not paid then return nil, reason end
   s.curBuyTimes = s.curBuyTimes + count
   -- The original response uses the times type as the key, not the item ID.
@@ -200,11 +201,11 @@ end
 
 function Energy.bind(replies, profile, write, json, shared)
   replies.GetEnergyRecoverInfoReq = function() return {info=info(profile, shared.items)} end
-  write("ExchangeEnergyReq", function(draft, request, session, allocate)
-    return exchange(draft, request, shared, allocate)
+  write("ExchangeEnergyReq", function(draft, request, session, allocate, now)
+    return exchange(draft, request, shared, allocate, now)
   end)
-  write("BuyCountResourceReq", function(draft, request, session, allocate)
-    return buy(draft, request, shared, allocate)
+  write("BuyCountResourceReq", function(draft, request, session, allocate, now)
+    return buy(draft, request, shared, allocate, now)
   end)
 end
 

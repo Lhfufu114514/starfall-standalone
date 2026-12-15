@@ -743,6 +743,95 @@ elseif case == "packed-calendar" or case == "packed-calendar-restart" then
     assert(beat and beat.sysStamp == now and beat.nextRreshDaySec == probe:nextBoundary("day", now),
       "heartbeat must read the shared clock")
   end
+elseif case == "packed-calendar-cutover" or case == "packed-calendar-legacy" then
+  -- Monday 2027-02-01 05:00 UTC+8 is a day, week and month boundary.
+  local boundary = 1801429200
+  local now = boundary - 1
+  os.time = function() return now end
+  local path = bridgePath .. "profile.json"
+  local function doc() return Json.decode(read(path)) end
+  local function coins() return ActorData.GetItemCount(21000001) end
+  EnergyData = {}
+  windows.EnergyWindow = {name="EnergyWindow"}
+  WindowMsgEnum.EnergyWindow = {UPDATE_TIME=4,BUY_ENERGY=2,USE_ENERGY=3}
+  originalRequire("EnergyService")
+  loginWindow.OnShowAnimationEnd()
+  menu.create("Reset")
+  local legacy = case == "packed-calendar-legacy"
+  if legacy then
+    -- An older build has already charged the first purchase on Monday.
+    -- The clock was moved back before the first login with this build.
+    local old = doc()
+    local p = old.profile
+    assert(p.clock == nil)
+    p.actor.createStamp = boundary - 86400
+    p.actor.energy = {buyDay=20850,curBuyTimes=1,maxBuyTimes=8,nextRecoverStamp=0,recoverDoneStamp=0}
+    for _, row in ipairs(p.items) do
+      if row.itemId == 21000001 then row.count = 1440 end
+      if row.itemId == 21000004 then row.count = 180 end
+    end
+    write(path, Json.encode(old))
+  end
+  menu.choose()
+  drain()
+  assert(beginHome == 1 and ActorMgr.necessaryInfoSuccess)
+  EnergyService.GetEnergyRecoverInfoReq()
+  drain()
+  if legacy then
+    local p = doc().profile
+    assert(p.clock.day == 20850 and p.clock.week == 2978 and p.clock.month == 24325,
+      "legacy calendar must respect the latest recorded purchase day")
+    assert(p.clock.day == p.actor.energy.buyDay and p.clock.seen == boundary)
+    assert(coins() == 1440 and EnergyData.info.curBuyTimes == 1)
+    local before = read(path)
+    now = boundary
+    for callback in pairs(activeUpdates) do
+      if callback ~= LoginMgr.HeartBeatCheckLoop then callback() end
+    end
+    drain()
+    assert(read(path) == before, "returning to the recorded day must not reset purchases twice")
+    EnergyService.BuyCountResourceReq(1)
+    drain()
+    assert(coins() == 1360 and doc().profile.actor.energy.curBuyTimes == 2)
+  else
+    EnergyService.BuyCountResourceReq(1)
+    drain()
+    assert(coins() == 1440 and EnergyData.info.curBuyTimes == 1)
+    local revision = doc().revision
+    -- The first read is before reset. Any subsequent read sees the new day.
+    local reads = 0
+    os.time = function()
+      reads = reads + 1
+      return reads == 1 and boundary - 1 or boundary
+    end
+    local purchaseSequence = Net.msgSequence
+    EnergyService.BuyCountResourceReq(1)
+    drain()
+    local paid = doc()
+    assert(coins() == 1360 and EnergyData.info.curBuyTimes == 2)
+    assert(paid.profile.actor.energy.curBuyTimes == EnergyData.info.curBuyTimes,
+      "purchase response and committed counter disagree across 05:00")
+    assert(paid.profile.clock.day == 20849 and paid.profile.actor.energy.buyDay == 20849)
+    assert(paid.revision == revision + 1 and reads == 1)
+    -- Only the next request sees the new period, even if it is a read.
+    now = boundary
+    os.time = function() return now end
+    EnergyService.GetEnergyRecoverInfoReq()
+    drain()
+    local reset = doc()
+    assert(reset.profile.clock.day == 20850 and reset.profile.actor.energy.buyDay == 20850)
+    assert(reset.revision == paid.revision + 1 and EnergyData.info.curBuyTimes == 0)
+    -- A late response to yesterday's request must not overwrite today's
+    -- counter. The original receipt remains available without another debit.
+    local beforeReplay = read(path)
+    Net.Send("BuyCountResourceReq",{timesType=1,count=1},nil,nil,purchaseSequence,true)
+    drain()
+    assert(read(path) == beforeReplay and coins() == 1360)
+    assert(EnergyData.info.curBuyTimes == 0, "replay restored yesterday's purchase count")
+    EnergyService.BuyCountResourceReq(1)
+    drain()
+    assert(coins() == 1300 and doc().profile.actor.energy.curBuyTimes == 1)
+  end
 elseif case == "packed-roster" or case == "packed-roster-restart" then
   local first = case == "packed-roster"
   for _, name in ipairs({"TeamData", "TeamService", "FormationData", "FormationService", "BattleService"}) do

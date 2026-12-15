@@ -62,9 +62,9 @@ local function reserve(rows, costs, items, now)
   return explicit
 end
 
-function Wallet.check(profile, costs, shared)
+function Wallet.check(profile, costs, shared, now)
   if type(costs) ~= "table" or #costs == 0 then return false end
-  return reserve(profile.items, costs, shared.items, shared.clock:now()) ~= nil
+  return reserve(profile.items, costs, shared.items, now or shared.clock:now()) ~= nil
 end
 
 -- Internal API only. Run inside a single session transaction, derive grants
@@ -120,16 +120,16 @@ function Wallet.bind(replies, profile, write, json, shared)
   replies.GetItemsReq = function()
     return {items=profile.items, syncKey=shared.syncKey or 1}
   end
-  replies.CheckItemEnoughReq = function(request)
-    return {enough = Wallet.check(profile, request.items, shared)}
+  replies.CheckItemEnoughReq = function(request, context)
+    return {enough = Wallet.check(profile, request.items, shared, context and context.now)}
   end
   replies.SyncItemsReq = function(request)
     local delta = shared.items.delta(ActorData.GetItems(), profile.items)
     return {items=profile.items, delItemUidLst=delta and delta.delItemUidLst or {},
       syncKey=shared.syncKey or 1, cliReq=true, lastSyncKey=request.syncKey or 0}
   end
-  write("ConsumeItemReq", function(draft, request)
-    local result, code = Wallet.apply(draft, request.items, {}, shared)
+  write("ConsumeItemReq", function(draft, request, session, allocate, now)
+    local result, code = Wallet.apply(draft, request.items, {}, shared, allocate, now)
     if not result then return nil, code end
     return {}
   end)

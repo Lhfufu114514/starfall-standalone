@@ -202,6 +202,21 @@ local rebuilt = {clock = {seen = 1.5}}
 local armed = Clock.settle(rebuilt, boundaryClock, NEW_YEAR_2000)
 check("a malformed record is rebuilt", armed and armed.day == 1 and rebuilt.clock.seen == NEW_YEAR_2000)
 
+-- A legacy save can already have a purchase on the next recorded day.
+-- Monday 2027-02-01 05:00 UTC+8 also starts a week and a month.
+local start = 1801429200
+local migrated = {}
+local rollback = Clock.settle(migrated, boundaryClock, start - 1, 20850)
+check("legacy day is a lower bound", migrated.clock.day == 20850 and migrated.clock.seen == start)
+check("retain the corresponding week and month", migrated.clock.week == 2978 and migrated.clock.month == 24325)
+check("migration never grants another period", rollback.rollback and not rollback.day and not rollback.week and not rollback.month)
+local reached = Clock.settle(migrated, boundaryClock, start, 20850)
+check("catching up to the old day grants nothing", not reached.day and not reached.week and not reached.month)
+local advanced = Clock.settle(migrated, boundaryClock, start + 86400, 20850)
+check("later dates advance normally", advanced.day == 1 and migrated.clock.day == 20851)
+Clock.settle(migrated, boundaryClock, start - 1, 20850)
+check("a lower bound cannot rewind a newer calendar", migrated.clock.seen == start + 86400)
+
 io.write(string.format("clock tests: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
 io.write("CLOCK_OK\n")

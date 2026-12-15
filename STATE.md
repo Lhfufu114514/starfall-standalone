@@ -1,5 +1,12 @@
 # 星落单 APK 施工状态
 
+## 2026-12-15 · T04 共享日历与理性购买日界
+
+[#35](https://github.com/luckyking232/starfall-standalone/issues/35) 与 [PR #36](https://github.com/luckyking232/starfall-standalone/pull/36) 接入登录、计时和普通写入的共享日历。每次请求在处理时取一次时间，交给业务和钱包。旧档的已记录购买日作为日历迁移下限。详见[调用约定与复测](docs/wallet-energy.md)。
+
+- Windows 全量 490 项和 55 个子测试通过，两个符号链接用例在 WSL 通过。宿主复测跨日购买、周月边界、旧档回拨和重送。
+- MuMu Android 15 断网实测旧档迁移、按第二档价格购买和强停重进。精确跨过 05:00 的瞬间仅在宿主模拟。
+
 ## 2026-12-14 · T03 钱包、T04 本地时钟与 T22 理性
 
 [认领 #27](https://github.com/luckyking232/starfall-standalone/issues/27) 与 [PR #32](https://github.com/luckyking232/starfall-standalone/pull/32) 在 `test a856cb5` 上集成，固定资源为 `ef06c70`。新档按原版配置初始化四名成员和 20 项物品。旧档保留成员和余额，兼容物品编号高于旧卡牌计数器的情况。详见[统一扣发接入、整包散列与验收记录](docs/wallet-energy.md)。

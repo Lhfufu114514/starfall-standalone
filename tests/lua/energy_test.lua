@@ -206,4 +206,32 @@ assert(Energy.settle(fullDay,shared) and fullDay.actor.energy.curBuyTimes==0)
 fullDay.actor.energy.curBuyTimes=3
 NOW=NOW-1
 assert(Energy.settle(fullDay,shared) and fullDay.actor.energy.curBuyTimes==3)
+
+-- The request started before reset. The host clock has since crossed it and
+-- the cost would now be expired. Every handler must use the supplied time.
+local function requestAtReset(name, request, cost)
+  NOW = 1801429200
+  local draft = {actor={uin=10001,level=3,energy={buyDay=20849,curBuyTimes=1,maxBuyTimes=8}},
+    items={row(1,21000004,100),cost}}
+  cost.expireStamp = NOW
+  local replies, session = {}, {}
+  function session:transact(key, params, apply)
+    local result, reason = apply(draft, function() return 3 end)
+    if not result then return nil, reason end
+    return {receipt={result=result}, profile=draft}
+  end
+  shared.clockModule = require("StandaloneClock")
+  require("StandaloneBootstrap").bind(replies, {session=1,profile=draft}, json, {shared.wallet,Energy}, shared)
+  local result, reason = replies[name](request, {session=session,sequence=1,now=NOW-1})
+  assert(result, name.." must use the pre-reset timestamp: "..tostring(reason))
+  assert(draft.clock.day==20849 and draft.actor.energy.buyDay==20849)
+  assert(not Items.find(draft.items,2))
+  return result, draft
+end
+local response, paid = requestAtReset("BuyCountResourceReq",{timesType=1,count=1},row(2,21000001,80))
+assert(paid.actor.energy.curBuyTimes==2 and response.cntResources[1]==2)
+local _, redeemed = requestAtReset("ExchangeEnergyReq",{items={[2]=1}},row(2,21110004,1))
+assert(Items.count(redeemed.items,21000004)==160)
+local debit = {items={{tupleType=1,itemId=21000001,count=30}}}
+requestAtReset("ConsumeItemReq",debit,row(2,21000001,30))
 print("ENERGY_OK")

@@ -111,6 +111,10 @@ local timed = {items={row(11,21000003,4),row(12,21000003,2),row(13,21000003,8)}}
 timed.items[2].expireStamp=os.time()+3600
 timed.items[3].expireStamp=os.time()-1
 local spend = harness(timed)
+local exactExpiry = timed.items[2].expireStamp
+local check = {items={{tupleType=1,itemId=21000003,count=6}}}
+assert(spend.CheckItemEnoughReq(check,{now=exactExpiry-1}).enough)
+assert(not spend.CheckItemEnoughReq(check,{now=exactExpiry}).enough, "preflight must honor the request time")
 assert(not spend.CheckItemEnoughReq({items={{tupleType=1,itemId=21000003,count=7}}}).enough)
 assert(spend.ConsumeItemReq({items={{tupleType=1,itemId=21000003,count=3}}}))
 assert(not Items.find(timed.items,12) and Items.find(timed.items,11).count==3)
