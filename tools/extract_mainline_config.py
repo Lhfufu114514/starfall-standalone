@@ -14,9 +14,11 @@ from .toolchain import lua_command
 TABLES = ["BaseChapter", "BaseStage", "BaseMonsterGroup", "BaseMap"]
 BADGE_TABLES = ["BaseBadge", "BaseBadgeAttribute", "BaseBadgeLevelUp", "BaseBadgeSuit", "BaseBadgeSuitGroup"]
 TOWER_TABLES = ["BaseTowerMap"]
+RAIDBOSS_TABLES = ["BaseRaidBossReward"]
 SELECTORS = {
     "badges": BADGE_TABLES,
     "tower": TOWER_TABLES,
+    "raidboss": RAIDBOSS_TABLES,
     "story-modes": [
         "BaseArenaLevel", "BaseArenaMap", "BaseArenaRankReward",
         "BaseArenaRobot", "BaseArenaTargetRule", "BaseStory",
